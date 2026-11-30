@@ -1,0 +1,616 @@
+import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Chip, HSlider, Dropdown, Switch, SectionTitle, Card, PrimaryButton, GhostButton } from "widgets.slint";
+import { Store, SessionData, DevRow, StatItem, CableRow, PresetRow, RecTrackRow } from "store.slint";
+
+export component PageHeader inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 4px;
+    Text { text: root.title; color: Theme.text; font-size: 22px; font-weight: 650; }
+    Text { text: root.subtitle; color: Theme.text-2; font-size: Theme.f-md; wrap: word-wrap; }
+}
+
+// ---------------- Apps ----------------
+
+component SessionRow inherits Rectangle {
+    in property <SessionData> s;
+    height: 56px;
+    border-radius: Theme.r-md;
+    background: ta.has-hover ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    ta := TouchArea { }
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s3;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 9px;
+                background: Theme.accent-soft;
+                Text { text: root.s.initial; color: Theme.accent; font-size: Theme.f-lg; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 220px;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: root.s.name; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; overflow: elide; }
+                if root.s.active : VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.ok; }
+                }
+            }
+            Text { text: root.s.detail; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            HSlider {
+                value: root.s.volume;
+                default-value: 1;
+                changed(v) => { Store.session-volume(root.s.id, v); }
+            }
+        }
+        Text { text: root.s.volume-text; color: Theme.text-2; font-size: Theme.f-md; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
+        VerticalLayout {
+            alignment: center;
+            width: 210px;
+            Dropdown { items: Store.app-device-items; current: root.s.device; selected(i) => { Store.session-device(root.s.id, i); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            Chip { label: "+ Strip"; width: 64px; clicked => { Store.session-add-strip(root.s.id); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            Chip { label: "Mute"; width: 52px; on: root.s.mute; on-color: Theme.mute; clicked => { Store.session-mute(root.s.id); } }
+        }
+    }
+}
+
+export component AppsPage inherits VerticalLayout {
+    spacing: Theme.s4;
+    PageHeader {
+        title: "Apps";
+        subtitle: "Apps currently using audio, with Windows' own per-app volume and mute. + Strip gives an app its own mixer strip (captured from the app itself, wherever it plays). The app is still heard where it plays: to avoid hearing it twice, play it into a Tidepool cable, or route its strip only to buses you don't listen to.";
+    }
+    ScrollView {
+        VerticalLayout {
+            spacing: Theme.s2;
+            alignment: start;
+            for s in Store.sessions : SessionRow { s: s; }
+            if Store.sessions.length == 0 : Text {
+                text: "No apps are using audio right now.";
+                color: Theme.text-3;
+                font-size: Theme.f-md;
+            }
+        }
+    }
+}
+
+// ---------------- Audio (devices + engine) ----------------
+
+component DeviceLine inherits Rectangle {
+    in property <DevRow> dev;
+    in property <[string]> items;
+    in property <bool> is-input;
+    height: 52px;
+    border-radius: Theme.r-md;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s3;
+        VerticalLayout {
+            alignment: center;
+            Rectangle { width: 4px; height: 24px; border-radius: 2px; background: root.dev.color; }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 150px;
+            spacing: 2px;
+            Text { text: root.dev.name; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; overflow: elide; }
+            HorizontalLayout {
+                spacing: 5px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: root.dev.ok ? Theme.ok : Theme.text-3; }
+                }
+                Text { text: root.dev.status; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Dropdown {
+                items: root.items;
+                current: root.dev.current;
+                selected(i) => {
+                    if (root.is-input) { Store.strip-device(root.dev.id, i); } else { Store.bus-device(root.dev.id, i); }
+                }
+            }
+        }
+        if root.is-input : VerticalLayout {
+            alignment: center;
+            width: 150px;
+            Dropdown {
+                items: root.dev.channel-items;
+                current: root.dev.channel-current;
+                selected(i) => { Store.strip-channels(root.dev.id, i); }
+            }
+        }
+    }
+}
+
+component CableLine inherits Rectangle {
+    in property <CableRow> cable;
+    height: 52px;
+    border-radius: Theme.r-md;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s3;
+        VerticalLayout {
+            alignment: center;
+            width: 200px;
+            spacing: 2px;
+            Rectangle {
+                height: 22px;
+                border-radius: Theme.r-sm;
+                background: name-input.has-focus ? Theme.raised : transparent;
+                name-input := TextInput {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    text: root.cable.name;
+                    color: Theme.text;
+                    font-size: Theme.f-lg;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accepted => { Store.rename-cable(root.cable.id, self.text); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 5px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: root.cable.ok ? Theme.ok : Theme.text-3; }
+                }
+                Text { text: root.cable.status; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Dropdown {
+                items: ["Hear apps via Windows loopback (fastest)", "Hear apps via the USB stream"];
+                current: root.cable.tap;
+                selected(i) => { Store.cable-tap(root.cable.id, i); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 150px;
+            Dropdown {
+                items: ["USB Audio 1.0", "USB Audio 2.0"];
+                current: root.cable.model;
+                selected(i) => { Store.cable-model(root.cable.id, i); }
+            }
+        }
+        // UAC2 cables: rate and channel count (UAC1 is 48 kHz stereo).
+        if root.cable.model == 1 : VerticalLayout {
+            alignment: center;
+            width: 100px;
+            Dropdown {
+                items: ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"];
+                current: root.cable.rate;
+                selected(i) => { Store.cable-format(root.cable.id, i, root.cable.channels); }
+            }
+        }
+        if root.cable.model == 1 : VerticalLayout {
+            alignment: center;
+            width: 90px;
+            Dropdown {
+                items: ["Stereo", "4 ch", "5.1", "7.1"];
+                current: root.cable.channels;
+                selected(i) => { Store.cable-format(root.cable.id, root.cable.rate, i); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            GhostButton { label: "Remove"; clicked => { Store.remove-cable(root.cable.id); } }
+        }
+    }
+}
+
+export component AudioPage inherits VerticalLayout {
+    spacing: Theme.s4;
+    PageHeader {
+        title: "Audio";
+        subtitle: "Choose the device behind each input strip and output bus. The first bus with a device is the engine's clock; other devices are drift-corrected against it.";
+    }
+    ScrollView {
+        VerticalLayout {
+            spacing: Theme.s2;
+            alignment: start;
+            SectionTitle { text: "INPUTS"; }
+            for r in Store.strip-devs : DeviceLine { dev: r; items: Store.input-items; is-input: true; }
+            Rectangle { height: Theme.s3; }
+            SectionTitle { text: "OUTPUTS"; }
+            for r in Store.bus-devs : DeviceLine { dev: r; items: Store.output-items; is-input: false; }
+            Rectangle { height: Theme.s3; }
+            SectionTitle { text: "VIRTUAL CABLES"; }
+            Text { text: Store.cables-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+            for c in Store.cables : CableLine { cable: c; }
+            if Store.cables-available : HorizontalLayout {
+                alignment: start;
+                GhostButton { label: "Add virtual cable"; clicked => { Store.add-cable(); } }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "Keep my default devices"; color: Theme.text; font-size: Theme.f-lg; }
+                            Text {
+                                text: "Windows makes a newly connected cable its default playback and recording device. With this on, Tidepool switches them back right after connecting a cable (never later), once you allow it.";
+                                color: Theme.text-3;
+                                font-size: Theme.f-xs;
+                                wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout { alignment: center; Switch { on: Store.preserve-defaults; toggled => { Store.preserve-defaults-toggle(); } } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Text { text: "Permission to change Windows' default devices"; color: Theme.text; font-size: Theme.f-lg; vertical-alignment: center; horizontal-stretch: 1; }
+                        Dropdown {
+                            width: 160px;
+                            items: ["Ask first", "Allowed", "Not allowed"];
+                            current: Store.defaults-permission;
+                            selected(i) => { Store.defaults-permission-selected(i); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "Permission to change which device apps use"; color: Theme.text; font-size: Theme.f-lg; }
+                            Text {
+                                text: "For the \"Plays to\" choice on the Apps page: the same setting as Windows' App volume and device preferences.";
+                                color: Theme.text-3;
+                                font-size: Theme.f-xs;
+                                wrap: word-wrap;
+                            }
+                        }
+                        Dropdown {
+                            width: 160px;
+                            items: ["Ask first", "Allowed", "Not allowed"];
+                            current: Store.app-devices-permission;
+                            selected(i) => { Store.app-devices-permission-selected(i); }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: Theme.s3; }
+            SectionTitle { text: "ENGINE"; }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Text { text: "Sample rate"; color: Theme.text; font-size: Theme.f-lg; vertical-alignment: center; horizontal-stretch: 1; }
+                        Dropdown { width: 160px; items: Store.rate-items; current: Store.rate-current; selected(i) => { Store.rate-selected(i); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "Low latency"; color: Theme.text; font-size: Theme.f-lg; }
+                            Text { text: "~5 ms device periods where supported. Off uses Windows' default 10 ms (fewer wakeups)."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        VerticalLayout { alignment: center; Switch { on: Store.low-latency; toggled => { Store.low-latency-toggle(); } } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "Output latency"; color: Theme.text; font-size: Theme.f-lg; }
+                            Text {
+                                text: "Low keeps one period plus 2 ms queued on each output: about 5 ms faster (measured 16 to 11 ms on HD Audio headphones). Standard tolerates a busier PC.";
+                                color: Theme.text-3;
+                                font-size: Theme.f-xs;
+                                wrap: word-wrap;
+                            }
+                        }
+                        Dropdown { width: 160px; items: ["Standard", "Low"]; current: Store.output-latency; selected(i) => { Store.output-latency-selected(i); } }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        GhostButton { label: "Restart audio engine"; clicked => { Store.restart-audio(); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Diagnostics ----------------
+
+component StatTile inherits Rectangle {
+    in property <StatItem> item;
+    height: 76px;
+    border-radius: Theme.r-md;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    VerticalLayout {
+        padding: Theme.s3;
+        spacing: 2px;
+        Text { text: root.item.label; color: Theme.text-3; font-size: Theme.f-xs; font-weight: 600; }
+        Text { text: root.item.value; color: Theme.text; font-size: 20px; font-weight: 650; }
+        Text { text: root.item.hint; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
+    }
+}
+
+export component DiagnosticsPage inherits VerticalLayout {
+    spacing: Theme.s4;
+    PageHeader {
+        title: "Diagnostics";
+        subtitle: "Live measurements from the engine and this window. Updated once a second, only while this page is open.";
+    }
+    ScrollView {
+        VerticalLayout {
+            spacing: Theme.s2;
+            alignment: start;
+            Rectangle {
+                height: ceil(Store.stats.length / 4) * 84px;
+                for st[i] in Store.stats : StatTile {
+                    item: st;
+                    x: mod(i, 4) * (parent.width + 8px) / 4;
+                    y: floor(i / 4) * 84px;
+                    width: (parent.width - 24px) / 4;
+                }
+            }
+            Rectangle { height: Theme.s2; }
+            SectionTitle { text: "STREAMS"; }
+            for st in Store.streams : Rectangle {
+                height: 44px;
+                border-radius: Theme.r-md;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.border;
+                HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    spacing: Theme.s3;
+                    Text { text: st.label; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    Text { text: st.value; color: Theme.text-2; font-size: Theme.f-md; vertical-alignment: center; }
+                    Text { text: st.hint; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; width: 220px; overflow: elide; }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Settings ----------------
+
+export component SettingsPage inherits VerticalLayout {
+    spacing: Theme.s4;
+    PageHeader { title: "Settings"; subtitle: "Appearance and interface behaviour. Audio settings live on the Audio page."; }
+    ScrollView {
+        VerticalLayout {
+            spacing: Theme.s3;
+            alignment: start;
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s4;
+                    HorizontalLayout {
+                        Text { text: "Dark mode"; color: Theme.text; font-size: Theme.f-lg; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { on: Theme.dark; toggled => { Store.dark-toggle(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "Accent colour"; color: Theme.text; font-size: Theme.f-lg; vertical-alignment: center; horizontal-stretch: 1; }
+                        for c in [#3ddbb5, #4cb8f5, #b48cf2, #f2a65a, #f27a8c] : Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: 12px;
+                            background: c;
+                            border-width: Theme.accent == c ? 2px : 0px;
+                            border-color: Theme.text;
+                            TouchArea { mouse-cursor: pointer; clicked => { Store.accent-selected(c); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "Meter refresh rate"; color: Theme.text; font-size: Theme.f-lg; }
+                            Text { text: "Lower rates use less CPU and GPU. Audio processing is unaffected."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        Dropdown { width: 120px; items: Store.meter-rate-items; current: Store.meter-rate-current; selected(i) => { Store.meter-rate-selected(i); } }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
+                    Text { text: "Engine"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    Text {
+                        text: "Closing this window leaves the audio engine running in the background. Use this to stop audio completely.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-sm;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout { alignment: start; PrimaryButton { label: "Stop engine and quit"; danger: true; clicked => { Store.quit-engine(); } } }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "Presets"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                        GhostButton { label: "Import…"; clicked => { Store.presets-import(); } }
+                        GhostButton { label: "Export…"; clicked => { Store.presets-export(); } }
+                    }
+                    Text { text: Store.presets-summary; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
+                    if Store.presets-note != "" : Text { text: Store.presets-note; color: Theme.accent; font-size: Theme.f-sm; wrap: word-wrap; }
+                    for p in Store.preset-rows : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.r-sm;
+                        background: Theme.card-hover;
+                        HorizontalLayout {
+                            padding-left: Theme.s2;
+                            padding-right: Theme.s1;
+                            spacing: Theme.s2;
+                            Text { text: p.name; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            Text { text: p.what; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; }
+                            GhostButton { label: "Delete"; min-width: 60px; height: 26px; clicked => { Store.preset-delete(p.id); } }
+                        }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    Text { text: "About"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    Text { text: "Tidepool 0.1. Runs entirely locally: no accounts, telemetry or network access."; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
+                    AboutSlint { height: 120px; }
+                    Text {
+                        text: "Voice noise suppression: RNNoise, © 2005–2017 Xiph.Org Foundation, © 2007–2017 Jean-Marc Valin, © 2017 Mozilla, © 2003–2004 Mark Borgerding; Rust port nnnoiseless © 2020 Joe Neeman. BSD 3-Clause licence, provided \"as is\" without warranty.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-xs;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Record ----------------
+
+export component RecordPage inherits VerticalLayout {
+    spacing: Theme.s4;
+    PageHeader {
+        title: "Record";
+        subtitle: "Record inputs and outputs to WAV files: one stereo file per track, all exactly in sync, in a new folder for each recording.";
+    }
+    ScrollView {
+        VerticalLayout {
+            spacing: Theme.s3;
+            alignment: start;
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        VerticalLayout {
+                            alignment: center;
+                            PrimaryButton {
+                                label: Store.rec-active ? "Stop recording" : "Start recording";
+                                danger: true;
+                                min-width: 150px;
+                                clicked => { Store.rec-toggle(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                if Store.rec-active : VerticalLayout {
+                                    alignment: center;
+                                    Rectangle { width: 10px; height: 10px; border-radius: 5px; background: Theme.danger; }
+                                }
+                                Text { text: Store.rec-time; color: Store.rec-active ? Theme.text : Theme.text-2; font-size: 26px; font-weight: 650; }
+                            }
+                            Text { text: Store.rec-detail; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if Store.rec-message != "" : Text { text: Store.rec-message; color: Theme.warn; font-size: Theme.f-sm; wrap: word-wrap; }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    Text { text: "Where and how"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: Store.rec-folder; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        GhostButton { label: "Open folder"; clicked => { Store.rec-open-folder(); } }
+                        GhostButton { label: "Change…"; clicked => { Store.rec-folder-change(); } }
+                        if Store.rec-folder-custom : GhostButton { label: "Default"; clicked => { Store.rec-folder-default(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "Format"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                        Dropdown { width: 200px; items: Store.rec-formats; current: Store.rec-format; selected(i) => { Store.rec-format-selected(i); } }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    HorizontalLayout {
+                        Text { text: "Tracks"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; horizontal-stretch: 1; }
+                        Text { text: Store.rec-track-count == 1 ? "1 track" : Store.rec-track-count + " tracks"; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; }
+                    }
+                    Text {
+                        text: Store.rec-active
+                            ? "Changes here apply to the next recording."
+                            : "Inputs are recorded after their effects and mute, before the fader. Outputs are recorded as you hear them.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-xs;
+                        wrap: word-wrap;
+                    }
+                    for t in Store.rec-tracks : Rectangle {
+                        height: 36px;
+                        border-radius: Theme.r-sm;
+                        background: t.on ? Theme.raised : Theme.card-hover;
+                        HorizontalLayout {
+                            padding-left: Theme.s2;
+                            padding-right: Theme.s2;
+                            spacing: Theme.s2;
+                            VerticalLayout { alignment: center; Switch { on: t.on; toggled => { Store.rec-track(t.kind, t.id); } } }
+                            Text { text: t.name; color: t.on ? Theme.text : Theme.text-2; font-size: Theme.f-md; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            Text { text: t.size; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
+                            Text { text: t.what; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; width: 54px; horizontal-alignment: right; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

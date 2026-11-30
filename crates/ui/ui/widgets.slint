@@ -1,0 +1,482 @@
+// Reusable controls. All styling comes from Theme.
+
+import { Theme, Icons } from "theme.slint";
+
+export component Icon inherits Path {
+    in property <string> icon;
+    in property <color> tint: Theme.text-2;
+    commands: icon;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: tint;
+    stroke-width: 1.7px;
+    fill: transparent;
+    width: 18px;
+    height: 18px;
+}
+
+// Small rounded toggle used for mute/solo, routing (A1, A2...) and FX.
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    in property <color> on-color: Theme.accent;
+    in property <color> on-text: Theme.on-accent;
+    in property <bool> enabled: true;
+    in property <length> font-size: Theme.f-sm;
+    callback clicked();
+    height: 22px;
+    min-width: 28px;
+    border-radius: Theme.r-xs;
+    background: !enabled ? Theme.track : on ? on-color : ta.has-hover ? Theme.raised : Theme.card-hover;
+    border-width: 1px;
+    border-color: on ? on-color : Theme.border;
+    opacity: enabled ? 1 : 0.5;
+    animate background, border-color { duration: Theme.fast; }
+    Text {
+        text: root.label;
+        color: root.on ? root.on-text : Theme.text-2;
+        font-size: root.font-size;
+        font-weight: 650;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger;
+    callback clicked();
+    height: 30px;
+    min-width: 80px;
+    border-radius: Theme.r-sm;
+    background: danger ? (ta.has-hover ? Theme.danger.brighter(0.1) : Theme.danger) : (ta.has-hover ? Theme.accent.brighter(0.08) : Theme.accent);
+    animate background { duration: Theme.fast; }
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        Text {
+            text: root.label;
+            color: Theme.on-accent;
+            font-size: Theme.f-md;
+            font-weight: 650;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component GhostButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 30px;
+    min-width: 72px;
+    border-radius: Theme.r-sm;
+    background: ta.has-hover ? Theme.raised : Theme.card-hover;
+    border-width: 1px;
+    border-color: Theme.border;
+    animate background { duration: Theme.fast; }
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: Theme.f-md;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Horizontal slider over a normalized 0..1 value. The owner maps it to real
+// units and supplies the readout text. Double-click resets; wheel nudges.
+export component HSlider inherits Rectangle {
+    in property <float> value;           // 0..1, from the model
+    in property <float> default-value: 0.5;
+    in property <bool> centered;         // fill from the middle (pan, gain)
+    in property <color> fill-color: Theme.accent;
+    callback changed(float);
+    out property <bool> dragging: ta.pressed;
+    property <float> drag-start;
+    property <float> drag-val;
+    property <float> shown: dragging ? drag-val : value;
+    height: 16px;
+
+    track := Rectangle {
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.track;
+    }
+    Rectangle {
+        y: track.y;
+        height: 4px;
+        border-radius: 2px;
+        background: root.fill-color.with-alpha(0.75);
+        x: root.centered ? min(root.shown, 0.5) * root.width : 0px;
+        width: root.centered ? abs(root.shown - 0.5) * root.width : root.shown * root.width;
+    }
+    knob := Rectangle {
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        x: root.shown * (root.width - self.width);
+        y: (parent.height - self.height) / 2;
+        background: ta.pressed || ta.has-hover ? #ffffff : Theme.text;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000066;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.drag-start = root.value;
+                root.drag-val = root.value;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-val = clamp(root.drag-start + (self.mouse-x - self.pressed-x) / max(1px, root.width - knob.width), 0, 1);
+                root.changed(root.drag-val);
+            }
+        }
+        double-clicked => { root.changed(root.default-value); }
+        scroll-event(e) => {
+            root.changed(clamp(root.value + (e.delta-y > 0 ? 0.02 : -0.02), 0, 1));
+            accept
+        }
+    }
+}
+
+// Labelled parameter row for effect editors.
+export component ParamRow inherits VerticalLayout {
+    vertical-stretch: 0;
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> value;
+    in property <float> default-value: 0.5;
+    in property <bool> centered;
+    in property <color> fill-color: Theme.accent;
+    callback changed(float);
+    spacing: 2px;
+    HorizontalLayout {
+        Text { text: root.label; color: Theme.text-2; font-size: Theme.f-sm; horizontal-stretch: 1; }
+        Text { text: root.value-text; color: Theme.text; font-size: Theme.f-sm; font-weight: 600; }
+    }
+    HSlider {
+        value: root.value;
+        default-value: root.default-value;
+        centered: root.centered;
+        fill-color: root.fill-color;
+        changed(v) => { root.changed(v); }
+    }
+}
+
+// Vertical fader over -60..+12 dB (linear in dB) with an "off" stop at the
+// bottom. Shows the local drag value while dragging so late echoes from the
+// engine never make the thumb jump.
+export component Fader inherits Rectangle {
+    in property <float> value-db;
+    in property <color> tint: Theme.accent;
+    callback changed(float);
+    out property <bool> dragging: ta.pressed;
+    property <float> min-db: -60;
+    property <float> max-db: 12;
+    property <float> drag-db;
+    property <float> drag-start;
+    property <float> shown-db: dragging ? drag-db : value-db;
+    out property <float> shown-db-out: shown-db;
+    property <float> pos: shown-db <= -80 ? 0 : clamp((shown-db - min-db) / (max-db - min-db), 0, 1);
+    property <length> thumb-h: 30px;
+    property <length> travel: root.height - thumb-h;
+    width: 30px;
+
+    // Tick marks at 12, 0, -12, -24, -36, -48 dB.
+    for db in [12, 0, -12, -24, -36, -48] : Rectangle {
+        x: db == 0 ? 2px : 6px;
+        width: db == 0 ? root.width - 4px : root.width - 12px;
+        height: 1px;
+        y: root.thumb-h / 2 + (1 - (db - root.min-db) / (root.max-db - root.min-db)) * root.travel;
+        background: db == 0 ? Theme.border-strong : Theme.border;
+    }
+    Rectangle {
+        x: (root.width - 4px) / 2;
+        width: 4px;
+        y: root.thumb-h / 2;
+        height: root.travel;
+        border-radius: 2px;
+        background: Theme.track;
+    }
+    Rectangle {
+        x: (root.width - 4px) / 2;
+        width: 4px;
+        y: root.thumb-h / 2 + (1 - root.pos) * root.travel;
+        height: root.pos * root.travel;
+        border-radius: 2px;
+        background: root.tint.with-alpha(0.8);
+    }
+    thumb := Rectangle {
+        y: (1 - root.pos) * root.travel;
+        height: root.thumb-h;
+        border-radius: Theme.r-xs;
+        background: @linear-gradient(180deg, #e9f2f0 0%, #b9c9c6 100%);
+        border-width: 1px;
+        border-color: #00000040;
+        drop-shadow-blur: 6px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: #00000080;
+        Rectangle {
+            width: parent.width - 10px;
+            height: 2px;
+            background: root.tint.darker(0.25);
+            border-radius: 1px;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: ns-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.drag-start = root.value-db <= -80 ? root.min-db : root.value-db;
+                root.drag-db = root.drag-start;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                // Relative drag: the thumb never jumps to the pointer.
+                root.drag-db = clamp(root.drag-start - (self.mouse-y - self.pressed-y) / max(1px, root.travel) * (root.max-db - root.min-db), root.min-db, root.max-db);
+                root.changed(root.drag-db <= root.min-db + 0.05 ? -80 : root.drag-db);
+            }
+        }
+        double-clicked => { root.changed(0); }
+        scroll-event(e) => {
+            root.changed(clamp((root.value-db <= -80 ? root.min-db : root.value-db) + (e.delta-y > 0 ? 1 : -1), root.min-db, root.max-db));
+            accept
+        }
+    }
+}
+
+// Stereo meter: RMS as the solid bar, peak as a brighter cap, peak hold as a
+// line, clip as a red dot on top. Inputs are 0..1 on the meter scale.
+component MeterBar inherits Rectangle {
+    in property <float> rms;
+    in property <float> peak;
+    in property <float> hold;
+    width: 5px;
+    border-radius: 2px;
+    background: Theme.track;
+    clip: true;
+    // Peak (dimmer, behind).
+    Rectangle {
+        y: (1 - root.peak) * root.height;
+        height: root.peak * root.height;
+        clip: true;
+        opacity: 0.45;
+        Rectangle { y: -(1 - root.peak) * root.height; height: root.height; background: Theme.meter-fill; }
+    }
+    // RMS (solid).
+    Rectangle {
+        y: (1 - root.rms) * root.height;
+        height: root.rms * root.height;
+        clip: true;
+        Rectangle { y: -(1 - root.rms) * root.height; height: root.height; background: Theme.meter-fill; }
+    }
+    if root.hold > 0.01 : Rectangle {
+        y: (1 - root.hold) * root.height;
+        height: 2px;
+        background: root.hold > 0.95 ? Theme.danger : Theme.text;
+        opacity: 0.85;
+    }
+}
+
+export component StereoMeter inherits Rectangle {
+    in property <float> peak-l;
+    in property <float> peak-r;
+    in property <float> rms-l;
+    in property <float> rms-r;
+    in property <float> hold-l;
+    in property <float> hold-r;
+    in property <bool> clipped;
+    width: 16px;
+    clip-dot := Rectangle {
+        y: 0;
+        x: (parent.width - 6px) / 2;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: root.clipped ? Theme.danger : Theme.track;
+    }
+    HorizontalLayout {
+        y: 10px;
+        height: root.height - 10px;
+        spacing: 2px;
+        alignment: center;
+        MeterBar { rms: root.rms-l; peak: root.peak-l; hold: root.hold-l; }
+        MeterBar { rms: root.rms-r; peak: root.peak-r; hold: root.hold-r; }
+    }
+}
+
+// Dropdown built on PopupWindow so it matches the theme (std ComboBox
+// follows the platform style).
+export component Dropdown inherits Rectangle {
+    in property <[string]> items;
+    in property <int> current: -1;
+    in property <string> placeholder: "Select";
+    callback selected(int);
+    height: 30px;
+    border-radius: Theme.r-sm;
+    background: ta.has-hover ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.border-strong : Theme.border;
+    animate background { duration: Theme.fast; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: root.current >= 0 && root.current < root.items.length ? root.items[root.current] : root.placeholder;
+            color: root.current >= 0 ? Theme.text : Theme.text-3;
+            font-size: Theme.f-md;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon { icon: Icons.chevron; width: 14px; height: 14px; }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        height: min(root.items.length, 10) * 28px + 8px;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: Theme.r-sm;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000090;
+            VerticalLayout {
+                padding: 4px;
+                for item[i] in root.items : Rectangle {
+                    height: 28px;
+                    border-radius: Theme.r-xs;
+                    background: ita.has-hover ? Theme.card-hover : i == root.current ? Theme.accent-soft : transparent;
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        text: item;
+                        color: i == root.current ? Theme.accent : Theme.text;
+                        font-size: Theme.f-md;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    ita := TouchArea {
+                        clicked => { root.selected(i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: Theme.r-md;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.text-3;
+    font-size: Theme.f-xs;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+}
+
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    callback toggled();
+    width: 34px;
+    height: 20px;
+    border-radius: 10px;
+    background: on ? Theme.accent : Theme.track;
+    border-width: 1px;
+    border-color: on ? Theme.accent : Theme.border-strong;
+    animate background { duration: Theme.normal; }
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        y: 2px;
+        x: root.on ? root.width - self.width - 3px : 3px;
+        background: root.on ? Theme.on-accent : Theme.text-2;
+        animate x { duration: Theme.normal; easing: ease-out; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// A name to save something under: a text field with Save and Cancel.
+// Enter saves, Escape cancels.
+export component NameEntry inherits HorizontalLayout {
+    in property <string> initial;
+    in property <string> placeholder: "Name";
+    callback save(string);
+    callback cancel();
+    spacing: Theme.s2;
+    Rectangle {
+        horizontal-stretch: 1;
+        height: 30px;
+        border-radius: Theme.r-sm;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: field.has-focus ? Theme.accent : Theme.border;
+        if field.text == "" : Text {
+            x: 8px;
+            text: root.placeholder;
+            color: Theme.text-3;
+            font-size: Theme.f-md;
+            vertical-alignment: center;
+            height: parent.height;
+        }
+        field := TextInput {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.initial;
+            color: Theme.text;
+            font-size: Theme.f-md;
+            vertical-alignment: center;
+            single-line: true;
+            accepted => { root.save(self.text); }
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                reject
+            }
+            init => { self.focus(); self.select-all(); }
+        }
+    }
+    PrimaryButton { label: "Save"; min-width: 64px; clicked => { root.save(field.text); } }
+    GhostButton { label: "Cancel"; clicked => { root.cancel(); } }
+}

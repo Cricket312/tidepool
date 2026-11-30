@@ -1,0 +1,112 @@
+# Features and status
+
+Status values: Not started · In development · Experimental · Implemented · Tested · Production-ready · Blocked.
+"Tested" means unit tests plus a live check on the dev machine (details in TESTING.md).
+
+## Engine
+| Feature | Status | Notes |
+|---|---|---|
+| WASAPI shared mode, event-driven, float32 | Tested | |
+| Low-latency periods (IAudioClient3, ~5 ms) | Tested | Headphones 240 frames; Scarlett input 336 frames |
+| Format conversion through Windows (rate/channels) | Implemented | Used for the 44.1 kHz Scarlett output |
+| MMCSS "Pro Audio" scheduling | Implemented | |
+| Multiple simultaneous output devices with drift correction | Implemented | Bridge simulated at ±100 ppm; not yet run on two real devices at once |
+| Input channel selection (auto / mono N / stereo pair) | Tested | Unit-tested mapping |
+| Device plug/unplug and default-change recovery | Implemented | Not yet exercised by unplugging hardware |
+| Crash-safe config with backup | Tested | Save on change (1 s debounce) and on shutdown |
+| Engine restart without losing settings | Tested | `restart_audio` request and watchdog restart |
+| Test tone source | Tested | Diagnostic input |
+| Round-trip latency tool | Tested | `--measure-latency OUT IN CH --yes`. Plays quiet clicks, so it isn't run on real devices without the user's OK; it's silent cable to cable |
+| One-way route latency tool (silent) | Tested | `--measure-routes [--uac2]`: headphones, microphone and every cable path (PERFORMANCE.md) |
+| Output latency: Low (default) / Standard queue | Tested | Low = 1 period + 2 ms queued: headphones 16.0 → 11.0 ms. 0 output glitches in the 30-minute stability run, including full-CPU stress (TESTING.md) |
+| WASAPI exclusive mode | Not started | Phase 6 option |
+| ASIO | Not started | Phase 6 (preferred for physical interfaces) |
+| Per-app strips | Tested | Strip source "App": process loopback of one app and its children, wherever it plays, tracked across app restarts (verified live). 55 ms in; Tidepool refuses to capture itself. Apps page → + Strip |
+| App device choice ("Plays to") | Tested | Apps page dropdown, through Windows' own per-app device setting, with permission. Verified by the user with Firefox |
+| Virtual cables (USB/IP + Windows USB Audio driver) | Tested | Up to 8 cables, UAC1 (default) or UAC2. Each is "Speakers (name)" + "Microphone (name)" in Windows ("Line (name)" for UAC2). Strips hear apps through the endpoint-loopback tap (20 ms) or the USB stream (34 ms); buses feed apps through USB/IP (39 ms). Verified live, including 0 dropouts through game cable → mixer → chat cable. Secure Boot + HVCI on. See DRIVER.md |
+| Multichannel and high-rate cables (UAC2) | Tested | 2, 4, 6 or 8 channels (stereo, quad, 5.1, 7.1) at 44.1–192 kHz; Audio page rate and channel menus on UAC2 cables. Strip sources and bus outputs list each channel pair ("Cable · Tracks · ch 3-4"), so one 8-channel cable can carry four separate stereo mixes (e.g. tracks for a recorder). Windows shows them as "Speakers (name 8ch 96k)" and "Line (name 8ch 96k)" (48 kHz stereo keeps the plain name). Verified live on Windows: 7.1 at 96 kHz, every channel exact, 0 dropouts |
+| Keep my default devices | Tested | On by default. Asks permission once, then switches Windows' defaults back right after a cable attaches (never later). Verified live with the user's Allow |
+| Loop protection | Tested | Tidepool never follows a Windows default onto its own cable; cable endpoints aren't offered as physical devices |
+| Sample-rate conversion for cables | Tested | Cables are 48 kHz; the engine can run at 44.1, 48 or 96 kHz and Tidepool converts in between (64-tap sinc, error below −70 dB, +0.67 ms, 0.2 % of a core). Unit-tested and with the whole engine in real time (TESTING.md, Phase 2 step 5) |
+| Plain-language device errors | Tested | e.g. explains the Scarlett's playback/recording sample-rate mismatch |
+
+## Mixer
+| Feature | Status | Notes |
+|---|---|---|
+| Input strips: gain, fader, balance, mute, solo, mono, phase | Tested | |
+| Unlimited strips and buses | Implemented | Bounded only by resources |
+| Per-route levels | Tested | |
+| Per-route delay (latency compensation, 0–500 ms) | Tested | Unit-tested; live: 100 ms set → +100.0 ms measured. Inspector → Routing tab |
+| Peak / RMS / hold / clip meters | Tested | |
+| Bus fader, mute, EQ | Tested | |
+| Safety limiter per bus | Tested | On by default |
+| Click-free gain ramps | Tested | 15 ms linear |
+| Rename / recolour / remove / reorder | Tested | API tested live; UI menu and double-click rename implemented (menu rendering verified by screenshot; clicks not exercised by automation). Remove asks for a second click |
+| Meters follow strips after reordering | Tested | Matched by id, not position |
+| Pre/post-fader sends, channel modes per route (stereo/mono/left/right/swap) | Tested | Unit-tested; Inspector → Routing |
+| Submixes (bus → bus sends), mix-minus buses, per-bus output delay and mono | Tested | Unit-tested; processed in dependency order; Inspector → Routing on a bus |
+| Feedback-loop prevention | Tested | The reducer refuses sends that would loop, including through a virtual cable; the window shows why |
+| Routing matrix (Routing page) | Implemented | Inputs × buses and buses × buses; click to connect, double-click to remove; headers stay in view while scrolling; keyboard (arrows, Enter/Space, Delete, Escape); shows level, pre, delay, channel mode, mix-minus automatic and excluded inputs; loop cells explain why. Logic unit-tested; rendering verified by screenshot |
+| Visual patchbay (Routing page) | Implemented | Inputs → buses (submix columns) → outputs; drag to connect, including a bus onto an output to choose where it plays; click a cable to edit it, double-click to remove; drag boxes to arrange them (kept in the window's preferences; Reset layout). Layout, hit-testing and drop targets unit-tested; rendering verified by screenshot |
+| Mixer capacity | Tested | Up to 128 input strips and 64 buses; the full size with every effect on uses 17.4 % of one core |
+| Channel groups, linked faders | Not started | |
+
+## Effects
+| Feature | Status | Notes |
+|---|---|---|
+| Parametric EQ, 8 filter types, up to 12 bands | Tested | RBJ biquads, f64 state |
+| Interactive EQ graph | Implemented | Drag points, scroll for Q |
+| Noise gate (threshold, hysteresis, range, attack, hold, release) | Tested | |
+| Compressor (soft knee, makeup, gain-reduction meter) | Tested | |
+| Effect chains on every strip and bus | Tested | Add, remove, reorder, duplicate, on/off, wet/dry per effect, bypass for the whole chain (compare processed and unprocessed). Inspector → Effects tab with an editor generated from each effect's parameters. Kept effects keep their state when the chain changes; disabled effects cost nothing. Old configs are converted with their settings |
+| Graphic EQ (10 octave bands, 31.5 Hz–16 kHz, ±12 dB) | Tested | Flat bands cost nothing |
+| Filter: high-pass, low-pass, band-pass, notch | Tested | 12 dB/octave, or 24 dB/octave (4th-order Butterworth) |
+| Expander (threshold, ratio, range, attack, release) | Tested | Gentler than a gate: quiet sound is turned down by the ratio |
+| Multi-band compressor (3 bands) | Tested | Crossovers sum flat; each band has its own threshold, ratio and gain |
+| Limiter with lookahead | Tested | Never exceeds the ceiling, without clipping; the lookahead (0–5 ms) adds that much delay |
+| De-esser | Tested | Turns loud highs down above the set frequency; quiet highs and low content untouched |
+| Auto gain (AGC) | Tested | Rides the level towards a target; holds during silence |
+| Loudness normaliser | Tested | Short-term loudness in LUFS (ITU-R BS.1770 K-weighting) |
+| Stereo width | Tested | 0 % mono to 200 % wide |
+| Phase / alignment | Tested | Invert or delay each channel (up to 20 ms) |
+| Bass enhancer, exciter | Tested | Add harmonics to the bass, or to the highs |
+| Delay | Tested | Up to 2 s, feedback with a high cut, ping-pong; 30 % wet by default |
+| Reverb | Tested | Room size, damping, width, pre-delay; 25 % wet by default |
+| Pitch shift | Tested | ±12 semitones. Adds half the grain size as delay (25 ms by default) |
+| Latency compensation for the limiter, pitch shift and phase delay | Not started | The delay is reported; Phase 5, step 6 |
+| Sidechain compression | Tested | A compressor's Key (Inspector → Effects): another strip or bus drives it instead of its own level |
+| Ducking | Tested | Turns its strip down while its key (e.g. the microphone) is active: threshold, amount, attack, hold, release. The gain-reduction meter shows the cut. Muting the key strip stops the ducking; its fader doesn't matter |
+| Noise suppression | Tested | Inspector → Effects → Noise suppression. Voice (RNNoise) for a microphone, at 48 kHz, on the mono mix; Steady noise for hiss, hum and fans (stereo, any rate). Most reduction 0–60 dB. Adds 10–20 ms of delay depending on the engine period (Voice), about 10 ms (Steady) |
+| Effect and chain presets | Tested | Effects tab: load or save a preset for the selected effect or the whole chain (replacing a chain asks first). 25 factory effect presets (EQ, gate, noise suppression, compressor, ducking, limiter, de-esser, reverb, delay, loudness, width) and 6 factory chains. Your own are saved with your mix |
+| Preset import and export | Tested | Settings → Presets: a JSON file with any number of presets; names that clash get " (2)". Sidechain keys travel by strip name |
+| Polished editors, VST3 | Not started | Phase 5, steps 6–7 |
+
+## Recording
+| Feature | Status | Notes |
+|---|---|---|
+| Multitrack recording | Tested | Record page: switch on any inputs and outputs. One stereo WAV per track (24-bit or 32-bit float) in a new folder per recording, named by date and time (default Music\Tidepool Recordings, or a folder of your choice). All tracks sample-aligned: a muted or silent input records silence, it doesn't fall behind |
+| What a track hears | Tested | Inputs after their effects and mute, before the fader (fader moves don't change the recording); outputs as you hear them |
+| Keeps going | Tested | Through mixer changes (add or remove strips mid-recording) and audio restarts at the same sample rate (a short gap, noted); ends cleanly if the sample rate changes, the disk is nearly full, or Tidepool closes |
+| Crash-safe files | Tested | Headers rewritten every second; files split before 4 GB ("Name (part 2).wav") |
+| Recording indicator | Implemented | "REC 1:23" chip in the top bar while recording; lost audio (a disk that can't keep up) is reported |
+
+## Interface
+| Feature | Status | Notes |
+|---|---|---|
+| Mixer view, inspector, Apps, Audio, Diagnostics, Settings | Implemented | |
+| Virtual cable management (Audio page) | Implemented | Add, rename, model, tap, remove, status; keep-defaults switch and permission choice. Rendering verified by screenshot |
+| Permission banner | Tested | Shown when the engine needs consent to change a Windows setting; the user's Allow was received and acted on |
+| Dark/light theme, accent colours, meter rate | Implemented | Light theme not yet visually reviewed |
+| Meters pause while minimised | Tested | Window CPU ≈ 0 when minimised |
+| Engine watchdog in the window | Tested | |
+| System tray (engine) | Tested | Icon drawn in code. Tested: click opens the mixer, or raises it if already open. Menu items (mute outputs/mics, restart, exit) share the command path with the API; not clicked by automation |
+| Start with Windows | Implemented | Opt-in from the tray (HKCU Run key). Not exercised in testing, to avoid changing the registry |
+| Deliberate exit closes the window | Tested | Engine broadcasts `shutting_down`; the window closes instead of restarting it |
+| Compact / vertical / minimal modes | Not started | |
+
+## Integration
+| Feature | Status | Notes |
+|---|---|---|
+| Local API (named pipe, JSON lines) | Tested | API.md |
+| Access control (owner-only DACL, no remote clients) | Implemented | |
+| MIDI, hotkeys, macro pad, Aqua Glass | Not started | Phase 7 |

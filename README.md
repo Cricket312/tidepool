@@ -1,0 +1,104 @@
+# Tidepool
+
+A lightweight Windows audio mixer and routing engine: a native replacement for Voicemeeter and Equalizer APO, with a Patchd-inspired interface. Rust audio engine, Slint interface, no accounts, telemetry or network access.
+
+> **Status (2026-11-30): working on Phase 6, step 2 of 8 (macro buttons).** Phases 1–4 are done; Phase 5 has 5 of its 7 steps done (polished effect editors and VST3 hosting are still to come); Phase 6 step 1, multitrack recording, is done. A real engine runs today: device capture and playback, a mixer with strips and buses, effect chains with 20 built-in effects (including sidechain compression, ducking and noise suppression), presets, multitrack recording, real meters, per-route latency compensation, per-app processing, submixes and mix-minus, **virtual audio cables** (USB/IP, no custom driver, Secure Boot stays on), a routing matrix and patchbay, and a local API. VST3, network audio, ASIO and surround are **not built yet**. Early, unreleased software: there's no installer yet. See [FEATURES.md](FEATURES.md) for exact status and [ROADMAP.md](ROADMAP.md) for the plan.
+
+## Phases
+
+| Phase | What | Status |
+|---|---|---|
+| 1 | Core engine and UI foundation | ✅ Done |
+| 2 | Routing and per-app processing | ✅ Done |
+| 3 | Virtual audio cables (USB/IP) | ✅ Done (app trials continue) |
+| 4 | Routing matrix and visual patchbay | ✅ Done |
+| 5 | Advanced effects and VST3 | 🟡 5 of 7 steps: chains, built-in effects, sidechain and ducking, noise suppression, presets. Still to do: polished editors, VST3 |
+| 6 | Voicemeeter feature parity | 🟡 **In progress**, 1 of 8 steps: multitrack recording. Next: macro buttons, channel remapping, WASAPI exclusive, surround, ASIO, VBAN, virtual ASIO |
+| 7 | Customisation and integrations (themes, profiles, MIDI, macro pad) | ⬜ Not started |
+| 8 | Optimisation, installer, release | ⬜ Not started |
+
+## What works now
+
+- Input strips fed by any Windows recording device, with per-channel selection (e.g. mono from input 1 of a Scarlett), gain, phase invert, mono, balance, fader, mute, solo.
+- An effect chain on every strip and bus (Inspector → Effects): add, reorder, duplicate, switch off, set wet/dry, or bypass the whole chain to compare. 20 built-in effects: parametric and graphic EQ, filter, noise gate, noise suppression (RNNoise for a microphone, or spectral for steady noise), expander, compressor, ducking, multi-band compressor, limiter, de-esser, auto gain, loudness normaliser, stereo width, phase/alignment, bass enhancer, exciter, delay, reverb and pitch shift. New strips start with gate → EQ → compressor, switched off. A compressor or ducking effect can be keyed by another strip or bus, e.g. music that ducks under the microphone. Effect and chain presets: 25 factory effect presets and 6 factory chains (e.g. "Voice: clean"), your own saved with the mix, imported and exported as files (Settings → Presets).
+- Output buses on any Windows playback device: fader, mute, an effect chain, and a safety limiter (on by default).
+- **Multitrack recording** (Record page): any inputs and outputs, one sample-aligned WAV file per track.
+- Any strip to any number of buses, each route with its own level.
+- Several output devices at once, each drift-corrected against the main one.
+- Peak, RMS, peak-hold and clip meters, plus compressor gain reduction and gate state.
+- Each route can be delayed 0–500 ms to line up sources that arrive by different paths (Inspector → Routing).
+- **Routing page:** every connection in one place, as a matrix (inputs × buses, buses × buses for submixes) or a patchbay (drag cables from inputs to buses, between buses, and from buses to outputs). Click a connection to set its level, delay, pre/post and channels. Feedback loops are refused with an explanation.
+- **Virtual cables** (up to 8): each one appears in Windows as "Speakers (name)" for apps to play into and "Microphone (name)" for apps to record from ("Line (name)" for USB Audio 2.0 cables, which can also have 4, 6 or 8 channels and run at 44.1 to 192 kHz). Use one as a strip's input to hear and process apps (e.g. a game), or as a bus's output to feed apps (e.g. Discord's microphone). They need [usbip-win2](DRIVER.md), a Microsoft-signed driver; Tidepool's own part is user-mode code only.
+- Tidepool keeps your default devices when a cable connects. Windows would switch them to the cable, and Tidepool switches them back once you allow it.
+- Windows per-app volume and mute (Apps page).
+- The audio engine runs as its own background process. Closing, minimising or crashing the window never interrupts audio, and the window restarts the engine if the engine dies.
+- Settings are saved automatically, written crash-safely, with a last-known-good backup.
+
+## Build
+
+Requirements: Windows 11 x64, Rust (stable, MSVC), Visual Studio 2022 Build Tools (C++ workload, Windows SDK).
+
+```
+cargo build --release
+```
+
+Outputs `target/release/tidepool.exe` (window) and `target/release/tidepool-engine.exe` (engine).
+
+## Run
+
+```
+target\release\tidepool.exe
+```
+
+The window starts the engine if it isn't running. Settings live in `%APPDATA%\Tidepool`. For development, keep data inside the project instead:
+
+```
+target\release\tidepool.exe --data-dir "C:\dev\voicemeeter thing\.devdata"
+```
+
+Closing the window leaves the engine running in the background, with a tray icon. Left-click the icon to reopen the mixer; right-click it for mute all outputs, mute microphones, restart audio, start with Windows (off by default), and exit. To stop audio completely, use the tray's **Exit Tidepool** or **Settings → Stop engine and quit**.
+
+In the mixer, double-click a strip or bus name to rename it. Right-click a strip (or use its ⋮ button) for colour, move left/right, and remove.
+
+### Engine command line (testing and scripting)
+
+```
+tidepool-engine --list-devices              audio endpoints with IDs
+tidepool-engine --list-sessions             apps currently using audio
+tidepool-engine --probe-input [DEVICE_ID]   capture 2 s and report per-channel levels
+tidepool-engine --monitor [SECONDS]         status and live meters of the running engine
+tidepool-engine --stats [SECONDS]           average CPU / DSP load over a window
+tidepool-engine --send JSON [JSON...]       send API requests, print replies
+tidepool-engine --measure-latency OUT IN CH --yes
+                                            round-trip latency through a loopback (plays quiet clicks)
+tidepool-engine --measure-routes [--uac2]   one-way latency of every route, silently
+tidepool-engine --play-into CABLE_ID SECONDS [DB] [CHANNEL]
+                                            quiet tone into a Tidepool cable (refuses real devices)
+tidepool-engine --record-from CABLE_ID SECONDS
+                                            record a Tidepool cable; reports level and dropouts
+```
+
+### Developer flags for the window
+
+`--dev-page N`, `--dev-select strip:ID|bus:ID`, `--dev-tab N` open a page or selection on launch (used for scripted screenshots). `--renderer femtovg` switches to GPU rendering.
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `crates/dsp` | Allocation-free DSP: the 20 built-in effects (EQ, dynamics, ducking, noise suppression, level, tone, colour, time-based), meters, drift and sinc resamplers |
+| `crates/proto` | Shared mixer model + reducer, effect and chain presets (factory and the file format), IPC messages, named-pipe transport |
+| `crates/rnnoise` | RNNoise noise suppression (BSD-3-Clause), from `nnnoiseless`, with FFTs planned up front for real-time use |
+| `crates/engine` | Real-time engine: WASAPI streams, loopback taps, clock bridges, mixer, route delays, cable ports, control side |
+| `crates/engined` | `tidepool-engine.exe`: background process, config, local API server, virtual cable manager, default-device guard |
+| `crates/usbip` | USB/IP 1.1.1 server emulating USB Audio Class 1/2 devices (virtual cables); `tidepool-usbip-poc` test tool |
+| `crates/ui` | `tidepool.exe`: Slint interface (`ui/*.slint`) |
+| `tools/` | `measure.ps1` (resource measurement), `capture-window.ps1` (screenshot of one window) |
+
+## Documentation
+
+[ARCHITECTURE](ARCHITECTURE.md) · [ROADMAP](ROADMAP.md) · [FEATURES](FEATURES.md) · [PERFORMANCE](PERFORMANCE.md) · [DRIVER](DRIVER.md) · [API](API.md) · [TESTING](TESTING.md) · [TROUBLESHOOTING](TROUBLESHOOTING.md) · [DESIGN](DESIGN.md)
+
+## Licensing
+
+Tidepool's own code: MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). The interface uses [Slint](https://slint.dev) under its royalty-free licence, which requires attribution (shown on Settings → About). Other dependencies: `windows` (MIT/Apache-2.0), `rtrb` (MIT/Apache-2.0), `serde`/`serde_json` (MIT/Apache-2.0), `realfft`/`rustfft` (MIT/Apache-2.0). `crates/rnnoise` is RNNoise (© Xiph.Org Foundation, Jean-Marc Valin, Mozilla, Mark Borgerding) in the Rust port `nnnoiseless` (© Joe Neeman), under the BSD 3-Clause licence: its notice is in `crates/rnnoise/LICENSE` and on Settings → About, and must ship with any binary release.

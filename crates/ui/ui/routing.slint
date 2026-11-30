@@ -1,0 +1,491 @@
+// Routing page: every connection in one place. The matrix shows inputs x
+// buses and buses x buses (submixes); the patchbay (Phase 4, next) draws the
+// same connections as cables. Both edit the same config through the same
+// reducer commands as the mixer and inspector.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Chip, Dropdown, SectionTitle, Card, GhostButton, ParamRow, Icon } from "widgets.slint";
+import { Store, MxCell, MxRow, MxCol, PbNode, PbWire } from "store.slint";
+import { PageHeader } from "pages.slint";
+
+global Mx {
+    out property <length> name-w: 190px;
+    out property <length> cell-w: 76px;
+    out property <length> cell-h: 38px;
+    out property <length> gap: 3px;
+}
+
+component ColHeader inherits Rectangle {
+    in property <MxCol> info;
+    width: Mx.cell-w;
+    height: 52px;
+    border-radius: Theme.r-sm;
+    background: Theme.card;
+    Rectangle { y: 0; height: 3px; x: 8px; width: parent.width - 16px; border-radius: 2px; background: root.info.color; }
+    VerticalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 8px;
+        padding-bottom: 4px;
+        spacing: 1px;
+        Text { text: root.info.name; color: Theme.text; font-size: Theme.f-md; font-weight: 650; horizontal-alignment: center; overflow: elide; }
+        Text { text: root.info.mm ? "mix-minus" : root.info.sub; color: root.info.mm ? Theme.warn : Theme.text-3; font-size: Theme.f-xs; horizontal-alignment: center; overflow: elide; }
+    }
+}
+
+component RowHeader inherits Rectangle {
+    in property <MxRow> info;
+    width: Mx.name-w;
+    height: Mx.cell-h;
+    border-radius: Theme.r-sm;
+    background: Theme.card;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout { alignment: center; Rectangle { width: 4px; height: 22px; border-radius: 2px; background: root.info.color; } }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            Text { text: root.info.name; color: Theme.text; font-size: Theme.f-md; font-weight: 600; overflow: elide; }
+            Text { text: root.info.sub; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
+        }
+    }
+}
+
+component CellView inherits Rectangle {
+    in property <MxCell> cell;
+    in property <color> tint;
+    callback clicked();
+    callback double-clicked();
+    width: Mx.cell-w;
+    height: Mx.cell-h;
+    border-radius: Theme.r-sm;
+    property <bool> on: cell.state == 1;
+    background: on ? tint.with-alpha(ta.has-hover ? 0.34 : 0.26)
+        : cell.state == 2 ? tint.with-alpha(ta.has-hover ? 0.16 : 0.10)
+        : cell.state == 4 ? transparent
+        : ta.has-hover ? Theme.card-hover : Theme.card;
+    border-width: cell.selected || cell.focused ? 2px : 1px;
+    border-color: cell.selected ? Theme.text : cell.focused ? Theme.accent : on ? tint : cell.state == 2 ? tint.with-alpha(0.5) : Theme.border;
+    animate background { duration: Theme.fast; }
+    VerticalLayout {
+        alignment: center;
+        spacing: 0px;
+        Text {
+            text: root.cell.state == 1 ? root.cell.text
+                : root.cell.state == 2 ? "auto"
+                : root.cell.state == 3 ? "excluded"
+                : root.cell.state == 4 ? "·"
+                : ta.has-hover ? "+" : "";
+            color: root.cell.state == 1 ? Theme.text : root.cell.state == 2 ? Theme.text-2 : Theme.text-3;
+            font-size: root.cell.state == 1 ? Theme.f-md : Theme.f-xs;
+            font-weight: root.cell.state == 1 ? 650 : 400;
+            horizontal-alignment: center;
+        }
+        if root.cell.badge != "" : Text {
+            text: root.cell.badge;
+            color: Theme.text-2;
+            font-size: 9px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: root.cell.state == 4 ? not-allowed : pointer;
+        clicked => { root.clicked(); }
+        double-clicked => { root.double-clicked(); }
+    }
+}
+
+// The matrix: bus headers stay on top and input names stay on the left
+// while the cells scroll. Two sections share the bus columns: inputs ->
+// buses, then buses -> buses (submixes). Keyboard: arrows move, Enter/Space
+// connects or selects, Delete removes, Escape closes the editor.
+component Matrix inherits Rectangle {
+    property <length> head-h: 52px;
+    property <length> title-h: 22px;
+    property <length> spacer-h: 10px;
+    property <bool> sends: Store.mx-send-rows.length > 1;
+    property <length> row-step: Mx.cell-h + Mx.gap;
+    property <length> col-step: Mx.cell-w + Mx.gap;
+    // Where the focused cell sits in the scrolled body.
+    property <length> focus-x: Store.mx-focus-col * root.col-step;
+    property <length> focus-y: Store.mx-focus-section == 1
+        ? root.title-h + Mx.gap + Store.mx-focus-row * root.row-step
+        : root.title-h + Mx.gap + Store.mx-rows.length * root.row-step + root.spacer-h + Mx.gap + root.title-h + Mx.gap + Store.mx-focus-row * root.row-step;
+
+    // Keep the focused cell in view.
+    function reveal() {
+        if (Store.mx-focus-row < 0 || Store.mx-focus-col < 0) { return; }
+        if (root.focus-x + body.content-x < 0) { body.content-x = -root.focus-x; }
+        if (root.focus-x + Mx.cell-w + body.content-x > body.visible-width) { body.content-x = body.visible-width - root.focus-x - Mx.cell-w; }
+        if (root.focus-y + body.content-y < 0) { body.content-y = -root.focus-y; }
+        if (root.focus-y + Mx.cell-h + body.content-y > body.visible-height) { body.content-y = body.visible-height - root.focus-y - Mx.cell-h; }
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow) { if (Store.mx-key("up")) { root.reveal(); return accept; } }
+            if (e.text == Key.DownArrow) { if (Store.mx-key("down")) { root.reveal(); return accept; } }
+            if (e.text == Key.LeftArrow) { if (Store.mx-key("left")) { root.reveal(); return accept; } }
+            if (e.text == Key.RightArrow) { if (Store.mx-key("right")) { root.reveal(); return accept; } }
+            if (e.text == Key.Return || e.text == " ") { if (Store.mx-key("enter")) { return accept; } }
+            if (e.text == Key.Delete || e.text == Key.Backspace) { if (Store.mx-key("delete")) { return accept; } }
+            if (e.text == Key.Escape) { if (Store.mx-key("escape")) { return accept; } }
+            reject
+        }
+    }
+
+    // Corner.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: Mx.name-w;
+        height: root.head-h;
+        Text { x: 8px; text: "Bus →"; color: Theme.text-3; font-size: Theme.f-xs; vertical-alignment: bottom; height: parent.height - 6px; }
+    }
+    // Bus headers: scroll sideways with the cells.
+    Rectangle {
+        x: Mx.name-w + Mx.gap;
+        y: 0;
+        width: root.width - self.x;
+        height: root.head-h;
+        clip: true;
+        HorizontalLayout {
+            x: body.content-x;
+            spacing: Mx.gap;
+            alignment: start;
+            for c in Store.mx-cols : ColHeader { info: c; }
+        }
+    }
+    // Row names and section titles: scroll up and down with the cells.
+    Rectangle {
+        x: 0;
+        y: root.head-h + Mx.gap;
+        width: Mx.name-w;
+        height: root.height - self.y;
+        clip: true;
+        VerticalLayout {
+            y: body.content-y;
+            spacing: Mx.gap;
+            alignment: start;
+            Rectangle { height: root.title-h; SectionTitle { x: 2px; text: "INPUTS → BUSES"; } }
+            for r in Store.mx-rows : RowHeader { info: r; }
+            if root.sends : Rectangle { height: root.spacer-h; }
+            if root.sends : Rectangle { height: root.title-h; SectionTitle { x: 2px; text: "BUSES → BUSES"; } }
+            if root.sends : VerticalLayout {
+                spacing: Mx.gap;
+                for r in Store.mx-send-rows : RowHeader { info: r; }
+            }
+        }
+    }
+    // The cells.
+    body := ScrollView {
+        x: Mx.name-w + Mx.gap;
+        y: root.head-h + Mx.gap;
+        width: root.width - self.x;
+        height: root.height - self.y;
+        VerticalLayout {
+            spacing: Mx.gap;
+            alignment: start;
+            Rectangle { height: root.title-h; }
+            for r in Store.mx-rows : HorizontalLayout {
+                spacing: Mx.gap;
+                alignment: start;
+                for cell[j] in r.cells : CellView {
+                    cell: cell;
+                    tint: Store.mx-cols[j].color;
+                    clicked => {
+                        keys.focus();
+                        Store.mx-click(1, r.id, Store.mx-cols[j].id);
+                    }
+                    double-clicked => { Store.mx-double(1, r.id, Store.mx-cols[j].id); }
+                }
+            }
+            if root.sends : Rectangle { height: root.spacer-h; }
+            if root.sends : Rectangle { height: root.title-h; }
+            if root.sends : VerticalLayout {
+                spacing: Mx.gap;
+                for r in Store.mx-send-rows : HorizontalLayout {
+                    spacing: Mx.gap;
+                    alignment: start;
+                    for cell[j] in r.cells : CellView {
+                        cell: cell;
+                        tint: Store.mx-cols[j].color;
+                        clicked => {
+                            keys.focus();
+                            Store.mx-click(2, r.id, Store.mx-cols[j].id);
+                        }
+                        double-clicked => { Store.mx-double(2, r.id, Store.mx-cols[j].id); }
+                    }
+                }
+            }
+            Rectangle { height: Theme.s3; }
+        }
+    }
+}
+
+// ---------------- Patchbay ----------------
+
+component PbPort inherits Rectangle {
+    in property <color> tint;
+    width: 12px;
+    height: 12px;
+    border-radius: 6px;
+    background: Theme.bg;
+    border-width: 2px;
+    border-color: tint;
+}
+
+component PbNodeView inherits Rectangle {
+    in property <PbNode> node;
+    // Canvas coordinates of a drag from this node's output port.
+    callback drag-start(length, length);
+    callback drag-move(length, length);
+    callback drag-end(length, length);
+    // The box itself was dragged to canvas (x, y) pixels; done on release.
+    callback moved-to(float, float, bool);
+    property <bool> was-moved;
+    x: node.x * 1px;
+    y: node.y * 1px;
+    width: node.w * 1px;
+    height: node.h * 1px;
+    border-radius: Theme.r-md;
+    background: node.kind == 3 && !node.used ? Theme.panel : Theme.card;
+    border-width: 1px;
+    border-color: node.kind == 3 && !node.used ? Theme.border : Theme.border-strong;
+    Rectangle { x: 0; y: 8px; width: 3px; height: parent.height - 16px; border-radius: 2px; background: root.node.color; }
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        spacing: 1px;
+        Text { text: root.node.name; color: root.node.kind == 3 && !root.node.used ? Theme.text-2 : Theme.text; font-size: Theme.f-md; font-weight: 600; overflow: elide; }
+        Text { text: root.node.sub; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
+    }
+    // Drag the box itself to move it (the ports above start cables).
+    body-ta := TouchArea {
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.was-moved = false;
+            }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.was-moved) {
+                root.moved-to(root.x / 1px, root.y / 1px, true);
+            }
+        }
+        moved => {
+            if (self.pressed && (abs(self.mouse-x - self.pressed-x) > 2px || abs(self.mouse-y - self.pressed-y) > 2px || root.was-moved)) {
+                root.was-moved = true;
+                root.moved-to((root.x + self.mouse-x - self.pressed-x) / 1px, (root.y + self.mouse-y - self.pressed-y) / 1px, false);
+            }
+        }
+    }
+    if root.node.has-in : PbPort { x: -6px; y: (parent.height - 12px) / 2; tint: root.node.color; }
+    if root.node.has-out : Rectangle {
+        x: parent.width - 8px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        PbPort { x: 2px; y: 2px; tint: root.node.color; background: port-ta.has-hover || port-ta.pressed ? root.node.color : Theme.bg; }
+        port-ta := TouchArea {
+            mouse-cursor: crosshair;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.drag-start(root.x + parent.x + 8px, root.y + parent.y + 8px);
+                }
+                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                    root.drag-end(root.x + parent.x + self.mouse-x, root.y + parent.y + self.mouse-y);
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    root.drag-move(root.x + parent.x + self.mouse-x, root.y + parent.y + self.mouse-y);
+                }
+            }
+        }
+    }
+}
+
+component Patchbay inherits Rectangle {
+    border-radius: Theme.r-md;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    property <bool> dragging;
+    property <length> dx0;
+    property <length> dy0;
+    property <length> dx1;
+    property <length> dy1;
+    ScrollView {
+        content-width: max(self.width, Store.pb-width * 1px);
+        content-height: max(self.height, Store.pb-height * 1px);
+        canvas := Rectangle {
+            x: 0;
+            y: 0;
+            width: Store.pb-width * 1px;
+            height: Store.pb-height * 1px;
+            TouchArea {
+                clicked => { Store.pb-click(self.mouse-x / 1px, self.mouse-y / 1px); }
+                double-clicked => { Store.pb-double(self.mouse-x / 1px, self.mouse-y / 1px); }
+            }
+            for w in Store.pb-wires : Path {
+                x: w.x * 1px;
+                y: w.y * 1px;
+                width: w.w * 1px;
+                height: w.h * 1px;
+                viewbox-width: w.w;
+                viewbox-height: w.h;
+                commands: w.path;
+                fill: transparent;
+                stroke: w.selected ? Theme.text : w.color.with-alpha(w.faint ? 0.35 : 0.85);
+                stroke-width: w.selected ? 3px : w.faint ? 1.5px : 2px;
+            }
+            for w in Store.pb-wires : Rectangle {
+                visible: w.label != "";
+                x: w.lx * 1px - 22px;
+                y: w.ly * 1px - 9px;
+                width: 44px;
+                height: 18px;
+                border-radius: 9px;
+                background: Theme.panel;
+                Text { text: w.label; color: Theme.text-2; font-size: Theme.f-xs; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            if root.dragging : Path {
+                x: 0;
+                y: 0;
+                width: canvas.width;
+                height: canvas.height;
+                viewbox-width: Store.pb-width;
+                viewbox-height: Store.pb-height;
+                commands: "M \{root.dx0 / 1px} \{root.dy0 / 1px} C \{root.dx0 / 1px + 70} \{root.dy0 / 1px} \{root.dx1 / 1px - 70} \{root.dy1 / 1px} \{root.dx1 / 1px} \{root.dy1 / 1px}";
+                fill: transparent;
+                stroke: Theme.accent;
+                stroke-width: 2px;
+            }
+            for n in Store.pb-nodes : PbNodeView {
+                node: n;
+                drag-start(x, y) => {
+                    root.dragging = true;
+                    root.dx0 = x;
+                    root.dy0 = y;
+                    root.dx1 = x;
+                    root.dy1 = y;
+                }
+                drag-move(x, y) => {
+                    root.dx1 = x;
+                    root.dy1 = y;
+                }
+                drag-end(x, y) => {
+                    root.dragging = false;
+                    Store.pb-drop(n.kind, n.id, x / 1px, y / 1px);
+                }
+                moved-to(x, y, done) => {
+                    Store.pb-move(n.kind, n.id, x, y, done);
+                }
+            }
+        }
+    }
+}
+
+// Editor for the selected connection.
+component ConnectionEditor inherits Rectangle {
+    height: 104px;
+    border-radius: Theme.r-md;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Store.mx-sel-color; }
+    VerticalLayout {
+        padding: Theme.s3;
+        padding-left: Theme.s4;
+        alignment: start;
+        spacing: Theme.s2;
+        HorizontalLayout {
+            spacing: Theme.s2;
+            Text { text: Store.mx-sel-title; color: Theme.text; font-size: Theme.f-lg; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            if Store.mx-sel-kind == 1 && !Store.mx-sel-auto : Chip { label: Store.mx-sel-pre ? "Pre-fader" : "Post-fader"; on: Store.mx-sel-pre; width: 84px; clicked => { Store.mx-pre-toggle(); } }
+            if Store.mx-sel-kind == 1 && !Store.mx-sel-auto : Dropdown {
+                width: 100px;
+                items: ["Stereo", "Mono", "Left", "Right", "Swap L/R"];
+                current: Store.mx-sel-channels;
+                selected(i) => { Store.mx-channels-selected(i); }
+            }
+            GhostButton { label: Store.mx-sel-auto ? "Exclude" : "Disconnect"; clicked => { Store.mx-sel-remove(); } }
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: Theme.r-sm;
+                background: close-ta.has-hover ? Theme.raised : transparent;
+                Icon { icon: Icons.close; tint: Theme.text-2; width: 14px; height: 14px; }
+                close-ta := TouchArea { mouse-cursor: pointer; clicked => { Store.mx-sel-close(); } }
+            }
+        }
+        if Store.mx-sel-auto : HorizontalLayout {
+            spacing: Theme.s2;
+            Text {
+                text: "Included automatically by this mix-minus bus (every input except the excluded ones). Give it its own route to set a level or delay.";
+                color: Theme.text-2;
+                font-size: Theme.f-sm;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            GhostButton { label: "Own route"; clicked => { Store.mx-sel-own(); } }
+        }
+        if !Store.mx-sel-auto : HorizontalLayout {
+            spacing: Theme.s5;
+            ParamRow {
+                horizontal-stretch: 1;
+                label: "Level";
+                value-text: Store.mx-sel-level-text;
+                value: Store.mx-sel-level-norm;
+                default-value: 0.8333;
+                fill-color: Store.mx-sel-color;
+                changed(v) => { Store.mx-sel-level(v); }
+            }
+            if Store.mx-sel-kind == 1 : ParamRow {
+                horizontal-stretch: 1;
+                label: "Delay";
+                value-text: Store.mx-sel-delay-text;
+                value: Store.mx-sel-delay-norm;
+                default-value: 0;
+                fill-color: Store.mx-sel-color;
+                changed(v) => { Store.mx-sel-delay(v); }
+            }
+        }
+    }
+}
+
+export component RoutingPage inherits VerticalLayout {
+    spacing: Theme.s3;
+    HorizontalLayout {
+        spacing: Theme.s4;
+        PageHeader {
+            horizontal-stretch: 1;
+            title: "Routing";
+            subtitle: Store.mx-view == 0
+                ? "Every connection in one place. Click a cell to connect an input to a bus or a bus to another bus (a submix), and click a connection to set its level, delay, pre/post and channels. Double-click a connection to remove it."
+                : "Drag from a port to connect: an input to a bus, a bus to another bus (a submix), or a bus to an output to choose where it plays. Click a cable to set its level and delay; double-click it to remove it. Drag a box to move it.";
+        }
+        VerticalLayout {
+            alignment: start;
+            HorizontalLayout {
+                spacing: 2px;
+                Chip { label: "Matrix"; on: Store.mx-view == 0; width: 76px; height: 28px; clicked => { Store.mx-view = 0; } }
+                Chip { label: "Patchbay"; on: Store.mx-view == 1; width: 76px; height: 28px; clicked => { Store.mx-view = 1; } }
+            }
+            if Store.mx-view == 1 && Store.pb-custom : HorizontalLayout {
+                padding-top: 6px;
+                alignment: end;
+                GhostButton { label: "Reset layout"; height: 26px; clicked => { Store.pb-reset(); } }
+            }
+        }
+    }
+    if Store.mx-view == 0 : Matrix { vertical-stretch: 1; }
+    if Store.mx-view == 1 : Patchbay { vertical-stretch: 1; }
+    if Store.mx-sel : ConnectionEditor {}
+}

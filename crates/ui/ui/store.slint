@@ -1,0 +1,500 @@
+// The UI's single source of view data and actions. Rust fills the
+// properties from the engine's state and handles the callbacks by sending
+// commands to the engine. Every view reads the same store, so the mixer,
+// inspector, and pages always agree.
+
+export struct RouteData {
+    bus-id: int,
+    label: string,
+    on: bool,
+    color: color,
+}
+
+export struct StripData {
+    id: int,
+    name: string,
+    color: color,
+    source: string,
+    has-input: bool,
+    gain-norm: float,
+    gain-text: string,
+    fader-db: float,
+    pan-norm: float,
+    pan-text: string,
+    mute: bool,
+    solo: bool,
+    mono: bool,
+    invert: bool,
+    gate-on: bool,
+    eq-on: bool,
+    comp-on: bool,
+    routes: [RouteData],
+}
+
+export struct BusData {
+    id: int,
+    name: string,
+    color: color,
+    device: string,
+    ok: bool,
+    fader-db: float,
+    mute: bool,
+    limiter: bool,
+    eq-on: bool,
+}
+
+// Meter values are already on the 0..1 display scale.
+export struct MeterData {
+    peak-l: float,
+    peak-r: float,
+    rms-l: float,
+    rms-r: float,
+    hold-l: float,
+    hold-r: float,
+    clip: bool,
+    gr: float,
+    gate-open: bool,
+}
+
+export struct BandHandle {
+    x: float,
+    y: float,
+    color: color,
+    enabled: bool,
+    label: string,
+}
+
+export struct ParamData {
+    id: string,
+    label: string,
+    value-text: string,
+    norm: float,
+    default-norm: float,
+    centered: bool,
+}
+
+export struct SessionData {
+    id: string,
+    name: string,
+    detail: string,
+    initial: string,
+    volume: float,
+    volume-text: string,
+    mute: bool,
+    active: bool,
+    device: int,     // index into app-device-items
+}
+
+export struct DevRow {
+    id: int,
+    name: string,
+    color: color,
+    current: int,
+    channel-items: [string],
+    channel-current: int,
+    status: string,
+    ok: bool,
+}
+
+export struct CableRow {
+    id: int,
+    name: string,
+    model: int,      // 0 UAC1, 1 UAC2
+    tap: int,        // 0 Windows loopback, 1 USB stream
+    rate: int,       // index into CABLE_RATES (UAC2 only)
+    channels: int,   // index into CABLE_CHANNELS (UAC2 only)
+    status: string,
+    ok: bool,
+}
+
+export struct RouteRow {
+    bus-id: int,
+    label: string,
+    color: color,
+    level-norm: float,
+    level-text: string,
+    delay-norm: float,   // sqrt(ms / max): fine control at small delays
+    delay-text: string,
+    pre: bool,
+    channels: int,       // 0 stereo, 1 mono, 2 left, 3 right, 4 swap
+    auto: bool,          // automatic mix-minus send (no route of its own)
+}
+
+export struct SendRow {
+    bus-id: int,
+    label: string,
+    color: color,
+    on: bool,
+    level-norm: float,
+    level-text: string,
+}
+
+export struct MmRow {
+    strip-id: int,
+    name: string,
+    color: color,
+    included: bool,
+}
+
+// Routing page (matrix). One cell per source x bus.
+export struct MxCell {
+    state: int,      // 0 off, 1 on, 2 auto (mix-minus), 3 excluded (mix-minus), 4 not possible
+    text: string,    // level, e.g. "0", "-6"
+    badge: string,   // e.g. "pre · 20 ms"
+    selected: bool,
+    focused: bool,   // keyboard focus
+    hint: string,    // why a cell isn't possible
+}
+
+export struct MxRow {
+    id: int,
+    name: string,
+    color: color,
+    sub: string,     // source (strips) or output (buses)
+    cells: [MxCell],
+}
+
+export struct MxCol {
+    id: int,
+    name: string,
+    color: color,
+    sub: string,     // where the bus plays
+    mm: bool,        // mix-minus bus
+}
+
+// Routing page (patchbay). Positions in canvas pixels, laid out in Rust.
+export struct PbNode {
+    kind: int,       // 1 input (strip), 2 bus, 3 output (device or cable)
+    id: int,         // strip / bus id, or output index
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    name: string,
+    sub: string,
+    color: color,
+    has-in: bool,
+    has-out: bool,
+    used: bool,      // outputs: a bus plays here
+}
+
+export struct PbWire {
+    path: string,    // SVG path data, relative to the box (x, y, w, h) in canvas pixels
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    color: color,
+    selected: bool,
+    faint: bool,     // automatic mix-minus send, or a bus-to-output link
+    label: string,   // level when not 0 dB
+    lx: float,
+    ly: float,
+}
+
+// Effects tab: one row per effect in the selected strip's or bus's chain.
+export struct FxRow {
+    id: int,
+    name: string,
+    summary: string,
+    on: bool,
+    selected: bool,
+}
+
+// A strip or bus on the Record page.
+export struct RecTrackRow {
+    kind: int,         // 1 strip, 2 bus
+    id: int,
+    name: string,
+    what: string,      // "Input" / "Output"
+    on: bool,
+    size: string,      // while recording: "12.4 MB"
+}
+
+// One of the user's presets (Settings → Presets).
+export struct PresetRow {
+    id: int,
+    name: string,
+    what: string,      // "Chain, 5 effects" / "Compressor"
+}
+
+// One parameter of the selected effect, described by the engine's model.
+export struct FxParam {
+    key: string,
+    label: string,
+    kind: int,           // 0 slider, 1 switch, 2 choice
+    norm: float,         // slider position 0..1
+    default-norm: float,
+    text: string,
+    on: bool,            // switch
+    choices: [string],   // choice
+    choice: int,
+}
+
+export struct StatItem {
+    label: string,
+    value: string,
+    hint: string,
+}
+
+export global Store {
+    // Connection / engine status.
+    in property <bool> connected;
+    in property <bool> status-ok;
+    in property <string> status-text: "Connecting…";
+    in property <string> status-detail;
+
+    // Mixer.
+    in property <[StripData]> strips;
+    in property <[MeterData]> strip-meters;
+    in property <[BusData]> buses;
+    in property <[MeterData]> bus-meters;
+    in property <int> selected-kind;   // 0 none, 1 strip, 2 bus
+    in property <int> selected-id: -1;
+    callback select(int, int);
+    callback strip-gain(int, float);
+    callback strip-pan(int, float);
+    callback strip-fader(int, float);
+    callback strip-toggle(int, string);
+    callback strip-route(int, int);
+    callback add-strip();
+    callback remove-strip(int);
+    callback rename-strip(int, string);
+    callback strip-color(int, color);
+    callback move-strip(int, int);
+    callback bus-fader(int, float);
+    callback bus-toggle(int, string);
+    callback add-bus();
+    callback remove-bus(int);
+    callback rename-bus(int, string);
+    callback bus-color(int, color);
+    callback move-bus(int, int);
+    in property <[color]> channel-colors;
+    in property <int> dev-menu-id: -1;
+
+    // Inspector.
+    in property <string> insp-title;
+    in property <color> insp-color;
+    in property <bool> insp-is-strip;
+    in-out property <int> insp-tab;
+    in property <bool> eq-on;
+    in property <string> eq-curve;
+    in property <string> eq-fill;
+    in property <[BandHandle]> bands;
+    in property <int> selected-band;
+    in property <[string]> band-types;
+    in property <int> band-type;
+    in property <bool> band-enabled;
+    in property <[ParamData]> band-params;
+    in property <bool> gate-on;
+    in property <bool> gate-open;
+    in property <[ParamData]> gate-params;
+    in property <bool> comp-on;
+    in property <float> comp-gr;
+    in property <string> comp-gr-text;
+    in property <[ParamData]> comp-params;
+    callback eq-toggle();
+    callback band-select(int);
+    callback band-drag(int, float, float);
+    callback band-scroll(int, float);
+    callback band-toggle();
+    callback band-type-selected(int);
+    callback gate-toggle();
+    callback comp-toggle();
+    callback param-changed(string, float);
+
+    // Apps (Windows per-app volume).
+    in property <[SessionData]> sessions;
+    callback session-volume(string, float);
+    callback session-mute(string);
+    callback session-add-strip(string);
+    // "Plays to" choices: 0 = Windows default, then playback devices.
+    in property <[string]> app-device-items;
+    callback session-device(string, int);
+    in property <int> app-devices-permission;   // 0 ask, 1 allowed, 2 not allowed
+    callback app-devices-permission-selected(int);
+
+    // Audio devices and engine settings.
+    in property <[string]> input-items;
+    in property <[string]> output-items;
+    in property <[DevRow]> strip-devs;
+    in property <[DevRow]> bus-devs;
+    in property <[string]> rate-items;
+    in property <int> rate-current;
+    in property <bool> low-latency;
+    callback strip-device(int, int);
+    callback strip-channels(int, int);
+    callback bus-device(int, int);
+    callback rate-selected(int);
+    callback low-latency-toggle();
+    callback restart-audio();
+    in property <int> output-latency;   // 0 standard, 1 low
+    callback output-latency-selected(int);
+
+    // Virtual cables (USB/IP).
+    in property <[CableRow]> cables;
+    in property <string> cables-note;
+    in property <bool> cables-available;
+    in property <bool> preserve-defaults;
+    in property <int> defaults-permission;   // 0 ask, 1 allowed, 2 not allowed
+    callback add-cable();
+    callback remove-cable(int);
+    callback rename-cable(int, string);
+    callback cable-model(int, int);
+    callback cable-format(int, int, int);   // id, rate index, channels index
+    callback cable-tap(int, int);
+    callback preserve-defaults-toggle();
+    callback defaults-permission-selected(int);
+
+    // Permission requests from the engine (empty = none).
+    in property <string> permission-message;
+    in property <int> permission-kind;   // 0 default devices, 1 app devices
+    callback permission-answer(int);   // 0 not now, 1 allow, 2 never
+
+    // Short notices from the engine (e.g. a refused change); empty = none.
+    in-out property <string> notice;
+
+    // Routing tab: per-route latency compensation for the selected strip.
+    in property <[RouteRow]> route-rows;
+    in property <string> route-hint;
+    callback route-delay(int, float);
+    callback route-level(int, float);
+    callback route-pre(int);
+    callback route-channels(int, int);
+
+    // Bus routing tab: submix sends, mix-minus, output delay, mono.
+    in property <[SendRow]> bus-sends;
+    in property <bool> mm-on;
+    in property <[MmRow]> mm-strips;
+    in property <float> bus-delay-norm;
+    in property <string> bus-delay-text;
+    in property <bool> bus-mono;
+    in property <string> bus-route-hint;
+    callback bus-send-toggle(int);
+    callback bus-send-level(int, float);
+    callback mm-toggle();
+    callback mm-strip-toggle(int);
+    callback bus-delay(float);
+    callback bus-mono-toggle();
+
+    // Effects tab (the selected strip's or bus's chain).
+    in property <[FxRow]> fx-rows;
+    in property <bool> fx-bypass;
+    in property <[string]> fx-types;           // "Add effect" menu
+    in property <bool> fx-has-sel;
+    in property <string> fx-sel-title;
+    in property <string> fx-sel-hint;
+    in property <float> fx-sel-mix-norm;
+    in property <string> fx-sel-mix-text;
+    in property <[FxParam]> fx-params;
+    in property <bool> fx-key-show;            // the selected effect takes a sidechain key
+    in property <[string]> fx-key-choices;     // "None", then other strips and buses
+    in property <int> fx-key-index;
+    in property <string> fx-key-note;
+    callback fx-key(int);                      // index into fx-key-choices
+    // Presets (Effects tab, Settings → Presets).
+    in property <[string]> fx-chain-presets;   // "Load a chain preset" menu
+    in property <string> fx-chain-confirm;     // non-empty: "Replace the chain with ...?"
+    in property <[string]> fx-effect-presets;  // presets for the selected effect's type
+    in property <int> fx-saving;               // 0 no, 1 saving the effect, 2 saving the chain
+    in property <string> fx-save-name;         // suggested name
+    in property <string> fx-preset-note;       // what just happened ("Saved ...")
+    callback fx-chain-preset(int);             // index into fx-chain-presets: ask to confirm
+    callback fx-chain-confirmed(bool);
+    callback fx-effect-preset(int);            // index into fx-effect-presets: load it
+    callback fx-save-start(int);               // 1 effect, 2 chain
+    callback fx-save(string);
+    callback fx-save-cancel();
+    in property <string> presets-summary;
+    in property <[PresetRow]> preset-rows;
+    in property <string> presets-note;
+    callback presets-import();
+    callback presets-export();
+    callback preset-delete(int);
+    // Recorder (Record page, top bar).
+    in property <bool> rec-active;
+    in property <string> rec-time;             // "02:15"
+    in property <string> rec-detail;           // "3 tracks · 41.2 MB" / "Saved: ..."
+    in property <string> rec-message;
+    in property <string> rec-folder;
+    in property <bool> rec-folder-custom;
+    in property <int> rec-format;
+    in property <[string]> rec-formats;
+    in property <[RecTrackRow]> rec-tracks;
+    in property <int> rec-track-count;
+    callback rec-toggle();
+    callback rec-track(int, int);              // kind, id
+    callback rec-format-selected(int);
+    callback rec-folder-change();
+    callback rec-folder-default();
+    callback rec-open-folder();
+    callback fx-add(int);                      // index into fx-types
+    callback fx-select(int);                   // effect id
+    callback fx-toggle(int);
+    callback fx-move(int, int);                // id, -1 up / +1 down
+    callback fx-duplicate(int);
+    callback fx-remove(int);
+    callback fx-mix(float);                    // selected effect, 0..1
+    callback fx-param(string, float);          // key, slider position
+    callback fx-param-switch(string);
+    callback fx-param-choice(string, int);
+    callback fx-bypass-toggle();
+
+    // Diagnostics.
+    in property <[StatItem]> stats;
+    in property <[StatItem]> streams;
+
+    // Settings.
+    in property <[string]> meter-rate-items;
+    in property <int> meter-rate-current;
+    callback meter-rate-selected(int);
+    callback accent-selected(color);
+    callback dark-toggle();
+    callback quit-engine();
+
+    // Routing page.
+    in-out property <int> mx-view;          // 0 matrix, 1 patchbay
+    in property <[MxCol]> mx-cols;
+    in property <[MxRow]> mx-rows;          // inputs -> buses
+    in property <[MxRow]> mx-send-rows;     // buses -> buses (submixes)
+    callback mx-click(int, int, int);       // kind (1 route, 2 send), from, to
+    callback mx-double(int, int, int);
+    // Keyboard: "up", "down", "left", "right", "enter", "delete", "escape".
+    // Returns true if handled. The focused cell: section (1 inputs, 2 submixes), row, column (-1 none).
+    callback mx-key(string) -> bool;
+    in property <int> mx-focus-section;
+    in property <int> mx-focus-row: -1;
+    in property <int> mx-focus-col: -1;
+    // The selected connection.
+    in property <bool> mx-sel;
+    in property <int> mx-sel-kind;          // 1 route, 2 send
+    in property <string> mx-sel-title;
+    in property <color> mx-sel-color;
+    in property <bool> mx-sel-auto;         // automatic mix-minus send
+    in property <float> mx-sel-level-norm;
+    in property <string> mx-sel-level-text;
+    in property <float> mx-sel-delay-norm;
+    in property <string> mx-sel-delay-text;
+    in property <bool> mx-sel-pre;
+    in property <int> mx-sel-channels;
+    callback mx-sel-level(float);
+    callback mx-sel-delay(float);
+    callback mx-pre-toggle();
+    callback mx-channels-selected(int);
+    callback mx-sel-remove();               // disconnect, or exclude an automatic send
+    callback mx-sel-own();                  // give an automatic send its own route
+    callback mx-sel-close();
+    // Patchbay.
+    in property <[PbNode]> pb-nodes;
+    in property <[PbWire]> pb-wires;
+    in property <float> pb-width;
+    in property <float> pb-height;
+    callback pb-drop(int, int, float, float);   // dragged from node (kind, id), released at canvas x, y
+    callback pb-click(float, float);            // canvas click: select the nearest cable
+    callback pb-double(float, float);           // canvas double-click: remove the nearest cable
+    callback pb-move(int, int, float, float, bool);   // box (kind, id) dragged to x, y; true when released
+    in property <bool> pb-custom;               // some boxes were moved by hand
+    callback pb-reset();                        // back to the automatic layout
+
+    callback page-changed(int);
+}

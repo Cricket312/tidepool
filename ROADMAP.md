@@ -1,0 +1,139 @@
+# Roadmap
+
+Status key: ✅ done · 🟡 partly done · ⬜ not started · ⛔ blocked
+
+All features in SPEC.md stay on this roadmap, including:
+- Voicemeeter Potato feature parity;
+- a Patchd-quality interface and extensive customisation;
+- independent per-app effects, VST3 hosting and advanced routing;
+- recording, network audio (VBAN) and hardware integration (MIDI, ESP32 macro pad, Aqua Glass).
+
+None was dropped because of USB/IP latency. Each route instead uses the fastest transport that works (DRIVER.md, "Hybrid transport"). What the current architecture can't do is listed in DRIVER.md, "What the current architecture can't do".
+
+## Phase 1: Core engine and UI foundation (done, 2026-11-27; optional polish left)
+
+| Item | Status | Notes |
+|---|---|---|
+| Project architecture | ✅ | 6 crates; see ARCHITECTURE.md |
+| Driver feasibility and signing research | ✅ | DRIVER.md |
+| Enumerate devices | ✅ | `--list-devices`, Audio page |
+| Enumerate app sessions | ✅ | Apps page with Windows per-app volume and mute |
+| Microphone capture | ✅ | Event-driven WASAPI, per-channel selection. Verified with the user speaking (peaks −17 to −22 dBFS) |
+| Physical playback | ✅ | Main clock device plus drift-corrected secondary devices; Standard or Low output queue |
+| Mixer channels: volume, gain, mute, solo, balance, meters | ✅ | Verified live with a test tone |
+| EQ, compressor, noise gate | ✅ | Verified live and by unit tests |
+| UI framework selected and validated | ✅ | Slint, software renderer (measured) |
+| Design system | ✅ | `ui/theme.slint`, DESIGN.md |
+| Polished native mixer | ✅ | Mixer, inspector (EQ, Dynamics, Routing), Apps, Audio, Diagnostics, Settings; per-channel menu; double-click rename. Drag-to-reorder still to come (menu Move left/right works) |
+| UI separated from audio | ✅ | Separate processes; UI-kill test passed |
+| System tray + background mode | ✅ | Open mixer, mute outputs, mute mics, restart audio, start with Windows (opt-in), exit |
+| Benchmarks: CPU, RAM, GPU, latency | ✅ | One-way latency of every route measured silently on the user's headphones and Scarlett microphone (`--measure-routes`, PERFORMANCE.md) |
+
+Remaining Phase 1 work:
+1. Done: microphone verified with the user speaking (2026-11-27).
+2. Optional polish: drag-to-reorder strips, light-theme review.
+
+## Phase 2: Routing and application processing (done, 2026-11-28)
+
+All five steps are built and tested (TESTING.md). Sidechain and surround routing come with Phases 5 and 6.
+
+| Item | Status | Notes |
+|---|---|---|
+| Audio routing graph | 🟡 | Strips → buses (level, delay, pre/post-fader, channel mode: stereo, mono, left, right, swap), buses → buses (submixes, processed in dependency order), mix-minus buses, per-bus output delay and mono. **Feedback loops are refused**, including loops through Windows via the virtual cables. Unit-tested and verified live (TESTING.md). Still to come: sidechain (Phase 5), surround (Phase 6) |
+| Independent application processing | ✅ | Per-app strips (process loopback of the app and its children, wherever it plays; tracked across app restarts; verified live), or an app with its own cable (faster: 20 ms vs 55 ms) |
+| Multiple physical outputs | ✅ | Secondary devices drift-corrected (Phase 1) |
+| Independent submixes, mix-minus | ✅ | Bus → bus sends; mix-minus = every strip except the excluded ones, including strips added later. Verified live |
+| Clock synchronisation | ✅ | Clock bridges for physical devices and cables |
+| Sample-rate conversion | ✅ | Our own 64-tap sinc resampler in the clock bridges: virtual cables (48 kHz) work at any engine rate (44.1, 48, 96 kHz tested; error below −70 dB, 0.67 ms, 0.2 % of a core). Physical devices at another rate still use Windows' converter, which is good quality; ours can replace it later if needed |
+| Persistent configurations | ✅ | Atomic save + backup |
+| Background engine | ✅ | Tray, autostart opt-in |
+| Prevent duplicate application playback | ✅ | An app plays into a cable (silent sink) and Tidepool processes it, either per cable or per app. Tidepool can move an app to a cable itself ("Plays to" on the Apps page, with permission; verified by the user with Firefox). Muting the app instead doesn't work: Windows applies the mute before the loopback (measured) |
+| Identify features that need virtual endpoints | ✅ | DRIVER.md: anything that feeds apps (Discord/OBS mic), per-app processing without duplicates |
+| Partial stream rebuilds | ✅ | Unchanged streams keep running; the new mixer is swapped in on the audio thread between blocks. Verified live: 0 ms of dropouts on a running stream while strips and buses were added and removed. Only engine-setting or clock-device changes restart everything |
+
+## Phase 3: Virtual audio devices via USB/IP (done, 2026-11-28; app trials with the user continue)
+
+Decided 2026-11-26 (user): adopt USB/IP with a hybrid architecture, i.e. the fastest transport per route, UAC1 by default and UAC2 optional. No custom kernel driver. See DRIVER.md.
+
+Everything is built and verified. Still open, and needing the user: trying OBS, a game and Aqua Glass through the cables (Firefox and Discord already work).
+
+| Step | Status |
+|---|---|
+| Research usbip-win2 and Virtual-Cables; record findings | ✅ |
+| Verify and install usbip-win2 with permission (hash, signature, Defender, restore point) | ✅ |
+| Signed driver loads with Secure Boot + HVCI | ✅ |
+| USB/IP server + UAC1 and UAC2 devices in Rust | ✅ 14 tests; runtime export/unexport |
+| Cables in the engine: strips (apps → Tidepool), buses (Tidepool → apps) | ✅ Verified live: tone through game cable → mixer → chat cable, 0 dropouts |
+| Hybrid playback tap (endpoint loopback + keep-alive) | ✅ 20 ms vs 34 ms via USB |
+| Attach/detach management, retries, endpoint discovery | ✅ `CableManager` |
+| Keep the user's default devices (on by default, asks permission first) | ✅ Verified live: asked, user allowed, all four defaults restored |
+| Loop protection (Tidepool never follows a default onto its own cable) | ✅ Verified live |
+| Per-route latency compensation | ✅ 0–500 ms; 100 ms set → +100.0 ms measured |
+| One-way latency: game audio, mic monitoring, Discord routing | ✅ PERFORMANCE.md |
+| 30-minute stability run | ✅ 0 dropouts in normal operation. Under full-CPU stress the Windows USB/IP path stalled (zero-copy); low-latency receive mode (now the default) cut that to 9 ms |
+| Sleep/wake with cables attached | ✅ Recovered by itself within 2 s; cables stayed attached |
+| Discord, OBS, game and music app compatibility | 🟡 Firefox (playing into a cable) and Discord (recording from one) verified by the user; OBS, games and Aqua Glass still to try |
+| Cable management UI | ✅ Audio page: add, rename, model, tap, remove; permission banner |
+| Multichannel / high-rate cables (UAC2) | ✅ 2, 4, 6 or 8 channels at 44.1–192 kHz (125 µs packets when 1 ms would exceed 1024 bytes); strips pick a channel pair, buses fill one pair each; Audio page rate and channel menus. Verified on Windows with a temporary 7.1 / 96 kHz cable: every channel reaches apps and Tidepool, exact levels, 0 dropouts in 20 s (TESTING.md) |
+| Plan B (signed WaveRT driver, VM) | Kept, not active |
+
+## Phase 4: Routing matrix and visual patchbay (done, 2026-11-29)
+
+A **Routing** page (sidebar, after Mixer) with two views over the same `MixerConfig` and reducer as the mixer's bus buttons and the inspector: no separate routing systems.
+
+| Item | Status | Notes |
+|---|---|---|
+| Routing matrix | ✅ | Inputs × buses and buses × buses (submixes). Click to connect, double-click to remove. Bus names stay on top and input names on the left while the cells scroll. Keyboard: arrows move, Enter or Space connects or selects, Delete removes, Escape closes the editor. Cells show level, pre-fader, delay and channel mode; mix-minus columns show automatic sends ("auto") and excluded inputs. Cells that would make a feedback loop are marked and explain why |
+| Visual patchbay | ✅ | Inputs → bus columns (a submix sits left of the bus it feeds, so every cable runs left to right) → outputs. Drag a box to move it (saved with the window's preferences, not the mix; "Reset layout" restores the automatic one). Drag from a port to connect an input to a bus or a bus to a bus, or drag a bus to an output to choose where it plays. Click a cable to edit it, double-click to remove it. Automatic mix-minus sends are drawn faint |
+| Independent connection volumes | ✅ | One editor for the selected connection, shared by both views: level, delay, pre/post-fader, channel mode (routes); level (sends) |
+| Submixes and aux sends; advanced channel routing | ✅ | Built in Phase 2 (sends, pre/post, stereo/mono/left/right/swap, mix-minus); now editable from both views |
+| Synchronisation delays | ✅ | Per-route delay (0–500 ms) and per-bus output delay (Phase 2) |
+| Expand mixer capacity | ✅ | Explicit limits: 128 input strips, 64 buses (the engine's maximum), refused with a clear message. DSP with every effect on: 32 × 16 uses 4.3 % of one core; 128 × 64 uses 17.4 % |
+| Patchbay rendering performance | ✅ | Measured with generated mixes (display-only `--dev-demo-mix`). Idle with the page open: 0.16–0.31 % of one core at any size. Scrolling the patchbay: 10 % of one core for 16 × 8, 40 % for a 48 × 24 stress mix (was 96 % before each cable got its own drawing box); the matrix: 2.7 % at 48 × 24. Rebuilds only on config or device changes (status updates used to trigger them: 7 % idle). Pre-rendering the cable layer could cut the scrolling cost further (Phase 8) |
+| Polish | ✅ | Hand-placed patchbay boxes, fixed matrix headers, keyboard control of the matrix: all tested live in a second window (moves and keys only; nothing that changes routing) |
+
+## Phase 5: Advanced effects and VST3 (in progress, started 2026-11-29)
+
+Order (the spec puts stable built-in effects before plugin hosting):
+
+| Step | Status | Notes |
+|---|---|---|
+| 1. Effect chains | ✅ | Every strip and bus has an ordered chain: add, remove, move, duplicate, on/off, wet/dry per effect, bypass for the whole chain (compare processed and unprocessed). Parameters addressed by key, with ranges, for generic editors, the API, and later MIDI/automation. Old configs become chains with their settings (checked on a copy of the user's config before first use). On the audio thread a structural change swaps in a new chain that adopts the kept effects with their state; disabled effects cost nothing; the chain itself adds no measurable cost. Inspector Effects tab with a generic editor |
+| 2. Remaining built-in effects | ✅ | 18 effect types: parametric and graphic (10-band) EQ, filter (high/low/band-pass, notch; 12 or 24 dB/octave), noise gate, expander, compressor, 3-band compressor, lookahead limiter, de-esser, auto gain, loudness normaliser (LUFS), stereo width, phase/alignment, bass enhancer, exciter, delay (ping-pong), reverb, pitch shift. Each one is tested for what it should do, and every type runs stably at 44.1/48/96 kHz with its parameters at minimum, default and maximum. The most expensive (3-band compressor) uses 0.33 % of one core. The limiter, pitch shift and phase delay add latency; it is reported but not yet compensated (step 6) |
+| 3. Sidechain compression, automatic ducking | ✅ | A compressor can be keyed by another strip or bus (sidechain). A new Ducking effect turns its strip down by a set amount while its key is active, with a hold that bridges the pauses between words (e.g. music under the microphone). The key is picked in the effect's editor and taken after the key strip's effects and mute, before its fader. Strips used as keys are processed first, so strip-to-strip ducking reacts in the same block; a key from an output bus follows one block (a few ms) later. Keys carry only level, never audio, so they can't make feedback loops. Cost: ducking 0.015 % of one core, a keyed compressor 0.13 % |
+| 4. Noise suppression | ✅ | A Noise suppression effect with two types. **Voice**: RNNoise (Xiph.Org's neural network, the one OBS offers), for a microphone: it removes keyboard, fan and room noise between and under words. It runs at 48 kHz on the mono mix and adds 10 ms plus buffering (15 ms at a 5 ms period, 10 ms at 10 ms, at most 20 ms). Its Rust port (`nnnoiseless`) is included in the project as `crates/rnnoise` with its FFTs planned up front: as published it plans and allocates on first use on the audio thread. The output is bit-identical to the original. **Steady noise**: Tidepool's own spectral suppressor for hiss, hum and fans, in stereo at any rate (and what Voice falls back to away from 48 kHz). "Most reduction" limits the cut. Cost: Voice 0.4 % of one core, Steady 0.09 % |
+| 5. Presets | ✅ | Effect presets (one effect's settings) and chain presets (a whole chain), from the Effects tab: "Load a preset…"/"Save preset…" on the selected effect, "Load a chain preset…"/"Save chain…" for the chain; replacing a chain asks first. 25 factory effect presets and 6 factory chains (Voice: clean, broadcast, noisy room; Duck under the microphone; Even out loudness; Night mode). The user's presets are saved in the config, so they reach every client and the API. Keys are kept by strip name, so "Duck under the microphone" connects to whichever strip is called Microphone. Settings → Presets lists, deletes, imports and exports them (JSON, Windows' own file dialogs). Imports are checked and clamped; a refused command changes nothing |
+| 6. Polished interactive editors | ⬜ | Gain-reduction and gate displays, curves, drag-and-drop reordering |
+| 7. VST3 hosting | ⬜ | Out of process for crash isolation; latency compensation through the route-delay machinery; scanning, blacklisting, state restore |
+
+## Phase 6: Voicemeeter feature parity (in progress, started 2026-11-30)
+
+Order: things that need nothing from outside first; ASIO (Steinberg's SDK licence) and VBAN (Tidepool's first network use) wait for the user's decisions.
+
+| Step | Status | Notes |
+|---|---|---|
+| 1. Multitrack recording | ✅ | Record page: any strips and buses as tracks, one stereo WAV per track (24-bit or 32-bit float) in a new dated folder (default Music\Tidepool Recordings), all sample-aligned. Strips are taken after their effects and mute, before the fader; buses as heard. Survives mixer rebuilds (adding or removing strips mid-recording) and full engine restarts at the same sample rate (a short gap; a changed rate ends it). Headers rewritten every second so a crash leaves playable files; split before WAV's 4 GB limit; stops when the disk is nearly full. "REC" chip in the top bar; `start_recording`/`stop_recording` in the API |
+| 2. Macro buttons | ⬜ | Buttons that run commands (mute the mic, switch a route, load a chain preset, start recording), with hotkeys; the base for the ESP32 macro pad (Phase 7) |
+| 3. Channel remapping | ⬜ | Map a device's channels freely (inputs and outputs), beyond the current pair picks |
+| 4. WASAPI exclusive mode for outputs | ⬜ | Lower latency, but other apps can't use the device meanwhile |
+| 5. Multichannel and surround buses | ⬜ | Buses with 4, 6 or 8 channels (5.1, 7.1) through to multichannel devices and cables |
+| 6. ASIO for physical devices | ⬜ | The Scarlett's low-latency path. Needs Steinberg's ASIO SDK (its own licence agreement): the user's decision first |
+| 7. Network audio, VBAN | ⬜ | Opt-in, local network only: the user's decision first (Tidepool has no network access today) |
+| 8. Virtual ASIO / inserts | ⬜ | Feasibility check (likely needs a driver: see DRIVER.md's plan B) |
+
+
+## Phase 7: Customisation and integrations (not started)
+- Themes, compact and vertical layouts, minimal mode, modular feature settings.
+- Profiles and automation.
+- MIDI.
+- Local API: done in Phase 1, extended as features land.
+- Aqua Glass integration and ESP32 macro pad.
+
+## Phase 8: Optimisation, installer, release (not started)
+- CPU, RAM and GPU profiling.
+- Patchbay: pre-render the cable layer so scrolling a very large mix costs less (now 10 % of one core for 16 × 8, 40 % for 48 × 24 while scrolling).
+- Stress tests and prolonged operation.
+- Device reconnection and sleep/wake.
+- Plugin failure and UI crash tests.
+- Safe installer and uninstaller. It includes usbip-win2 only with consent and after signature verification, the same way it was installed here.
+- User documentation.

@@ -1,0 +1,244 @@
+// Header shared by input strips and output buses: colour bar, name (double-
+// click to rename), subtitle, and a "⋯" menu for colour, order and removal.
+
+import { Theme } from "theme.slint";
+import { Store } from "store.slint";
+
+component MenuItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> danger;
+    callback clicked();
+    height: 28px;
+    border-radius: Theme.r-xs;
+    background: ta.has-hover && root.enabled ? (root.danger ? Theme.danger.with-alpha(0.16) : Theme.card-hover) : transparent;
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.label;
+        color: !root.enabled ? Theme.text-3 : root.danger ? Theme.danger : Theme.text;
+        font-size: Theme.f-md;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ChannelHeader inherits VerticalLayout {
+    in property <string> name;
+    in property <string> subtitle;
+    in property <bool> subtitle-warn;
+    in property <color> color;
+    in property <bool> show-dot;
+    in property <bool> dot-ok;
+    in property <int> index;
+    in property <int> count;
+    in property <string> noun: "strip";
+    in property <bool> menu-align-right;
+    /// Developer aid: open the menu as soon as the header appears.
+    in property <bool> dev-open-menu;
+    callback clicked();
+    callback rename(string);
+    callback recolor(color);
+    callback move(int);
+    callback remove();
+
+    property <bool> editing;
+    property <bool> armed;
+
+    public function open-menu() {
+        root.armed = false;
+        menu.show();
+    }
+
+    init => {
+        if (root.dev-open-menu) { root.open-menu(); }
+    }
+
+    spacing: 8px;
+    vertical-stretch: 0;
+
+    Rectangle { height: 3px; border-radius: 2px; background: root.color; }
+
+    VerticalLayout {
+        spacing: 1px;
+        HorizontalLayout {
+            spacing: 4px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 18px;
+                if !root.editing : Text {
+                    width: parent.width;
+                    text: root.name;
+                    color: Theme.text;
+                    font-size: Theme.f-lg;
+                    font-weight: 650;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if !root.editing : TouchArea {
+                    clicked => { root.clicked(); }
+                    double-clicked => { root.editing = true; }
+                }
+                if root.editing : Rectangle {
+                    background: Theme.track;
+                    border-radius: Theme.r-xs;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                    FocusScope {
+                        key-pressed(e) => {
+                            if (e.text == Key.Escape) {
+                                root.editing = false;
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        input := TextInput {
+                            x: 4px;
+                            width: parent.width - 8px;
+                            text: root.name;
+                            color: Theme.text;
+                            font-size: Theme.f-lg;
+                            font-weight: 650;
+                            vertical-alignment: center;
+                            single-line: true;
+                            init => {
+                                self.focus();
+                                self.select-all();
+                            }
+                            accepted => {
+                                root.rename(self.text);
+                                root.editing = false;
+                            }
+                            changed has-focus => {
+                                if (!self.has-focus && root.editing) {
+                                    root.rename(self.text);
+                                    root.editing = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.show-dot : VerticalLayout {
+                alignment: center;
+                Rectangle { width: 7px; height: 7px; border-radius: 4px; background: root.dot-ok ? Theme.ok : Theme.text-3; }
+            }
+            Rectangle {
+                width: 16px;
+                height: 18px;
+                border-radius: Theme.r-xs;
+                background: mta.has-hover ? Theme.raised : transparent;
+                // Three dots, drawn (not a glyph, so it never depends on the font).
+                for d in [0, 1, 2] : Rectangle {
+                    x: (parent.width - 3px) / 2;
+                    y: (parent.height - 3px) / 2 + (d - 1) * 5px;
+                    width: 3px;
+                    height: 3px;
+                    border-radius: 1.5px;
+                    background: mta.has-hover ? Theme.text : Theme.text-3;
+                }
+                mta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-menu(); }
+                }
+            }
+        }
+        Text {
+            text: root.subtitle;
+            color: root.subtitle-warn ? Theme.warn.with-alpha(0.8) : Theme.text-3;
+            font-size: Theme.f-xs;
+            overflow: elide;
+        }
+    }
+
+    menu := PopupWindow {
+        x: root.menu-align-right ? root.width - 176px : 0;
+        y: 30px;
+        width: 176px;
+        height: 208px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: Theme.r-sm;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000090;
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                Text {
+                    text: "COLOUR";
+                    color: Theme.text-3;
+                    font-size: Theme.f-xs;
+                    font-weight: 700;
+                    letter-spacing: 0.8px;
+                    height: 18px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    height: 48px;
+                    for c[i] in Store.channel-colors : Rectangle {
+                        x: mod(i, 4) * 40px + 6px;
+                        y: floor(i / 4) * 24px + 2px;
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        background: c;
+                        border-width: c == root.color ? 2px : 0px;
+                        border-color: Theme.text;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.recolor(c);
+                                menu.close();
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+                MenuItem {
+                    label: "Rename";
+                    clicked => {
+                        menu.close();
+                        root.editing = true;
+                    }
+                }
+                MenuItem {
+                    label: "Move left";
+                    enabled: root.index > 0;
+                    clicked => {
+                        root.move(-1);
+                        menu.close();
+                    }
+                }
+                MenuItem {
+                    label: "Move right";
+                    enabled: root.index < root.count - 1;
+                    clicked => {
+                        root.move(1);
+                        menu.close();
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+                MenuItem {
+                    label: root.armed ? "Click again to remove" : "Remove " + root.noun;
+                    danger: true;
+                    clicked => {
+                        if (root.armed) {
+                            root.remove();
+                            menu.close();
+                        } else {
+                            root.armed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

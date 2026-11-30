@@ -1,0 +1,232 @@
+import { Theme, Icons } from "theme.slint";
+import { Icon, PrimaryButton, GhostButton } from "widgets.slint";
+import { Store } from "store.slint";
+import { MixerPage } from "mixer.slint";
+import { InspectorPanel } from "inspector.slint";
+import { AppsPage, AudioPage, DiagnosticsPage, SettingsPage, RecordPage } from "pages.slint";
+import { RoutingPage } from "routing.slint";
+
+export { Theme, Store }
+
+component NavButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+    width: 56px;
+    height: 52px;
+    border-radius: Theme.r-md;
+    background: active ? Theme.accent-soft : ta.has-hover ? Theme.card-hover : transparent;
+    animate background { duration: Theme.fast; }
+    Rectangle {
+        x: 0;
+        width: 3px;
+        height: root.active ? 22px : 0px;
+        border-radius: 2px;
+        background: Theme.accent;
+        animate height { duration: Theme.normal; easing: ease-out; }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        HorizontalLayout { alignment: center; Icon { icon: root.icon; tint: root.active ? Theme.accent : Theme.text-2; } }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.accent : Theme.text-3;
+            font-size: 9px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Tidepool";
+    min-width: 960px;
+    min-height: 640px;
+    preferred-width: 1360px;
+    preferred-height: 820px;
+    background: Theme.bg;
+    default-font-size: 12px;
+
+    in-out property <int> page: 0;
+    property <bool> inspector-open: page == 0 && Store.selected-kind != 0;
+
+    HorizontalLayout {
+        // Sidebar.
+        Rectangle {
+            width: 72px;
+            background: Theme.panel;
+            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+            VerticalLayout {
+                padding-top: Theme.s3;
+                padding-bottom: Theme.s3;
+                spacing: Theme.s1;
+                alignment: start;
+                HorizontalLayout {
+                    alignment: center;
+                    padding-bottom: Theme.s3;
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 10px;
+                        background: @linear-gradient(135deg, Theme.accent 0%, Theme.accent.darker(0.35) 100%);
+                        Icon { icon: Icons.logo; tint: Theme.on-accent; width: 22px; height: 22px; }
+                    }
+                }
+                for item[i] in [
+                    { icon: Icons.mixer, label: "Mixer", page: 0 },
+                    { icon: Icons.routing, label: "Routing", page: 1 },
+                    { icon: Icons.record, label: "Record", page: 6 },
+                    { icon: Icons.apps, label: "Apps", page: 2 },
+                    { icon: Icons.audio, label: "Audio", page: 3 },
+                    { icon: Icons.pulse, label: "Diagnostics", page: 4 },
+                    { icon: Icons.settings, label: "Settings", page: 5 },
+                ] : HorizontalLayout {
+                    alignment: center;
+                    NavButton {
+                        icon: item.icon;
+                        label: item.label;
+                        active: root.page == item.page;
+                        clicked => {
+                            root.page = item.page;
+                            Store.page-changed(item.page);
+                        }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            // Top bar.
+            Rectangle {
+                height: 52px;
+                HorizontalLayout {
+                    padding-left: Theme.s5;
+                    padding-right: Theme.s4;
+                    spacing: Theme.s3;
+                    Text { text: "Tidepool"; color: Theme.text; font-size: Theme.f-xl; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    // Recording chip (opens the Record page).
+                    if Store.rec-active : VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            height: 28px;
+                            border-radius: 14px;
+                            background: Theme.card;
+                            border-width: 1px;
+                            border-color: Theme.danger;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 12px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.danger; }
+                                }
+                                Text { text: "REC " + Store.rec-time; color: Theme.text; font-size: Theme.f-md; font-weight: 600; vertical-alignment: center; }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.page = 6;
+                                    Store.page-changed(6);
+                                }
+                            }
+                        }
+                    }
+                    // Engine status chip.
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            height: 28px;
+                            border-radius: 14px;
+                            background: Theme.card;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 12px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: !Store.connected ? Theme.text-3 : Store.status-ok ? Theme.ok : Theme.warn;
+                                    }
+                                }
+                                Text { text: Store.status-text; color: Theme.text; font-size: Theme.f-md; font-weight: 600; vertical-alignment: center; }
+                                Text { text: Store.status-detail; color: Theme.text-3; font-size: Theme.f-md; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+            }
+
+            // Permission request from the engine (e.g. restoring default devices).
+            if Store.permission-message != "" : Rectangle {
+                background: Theme.accent-soft;
+                HorizontalLayout {
+                    padding: Theme.s3;
+                    padding-left: Theme.s5;
+                    padding-right: Theme.s4;
+                    spacing: Theme.s3;
+                    Text {
+                        text: Store.permission-message;
+                        color: Theme.text;
+                        font-size: Theme.f-md;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout { alignment: center; PrimaryButton { label: "Allow"; clicked => { Store.permission-answer(1); } } }
+                    VerticalLayout { alignment: center; GhostButton { label: "Not now"; clicked => { Store.permission-answer(0); } } }
+                    VerticalLayout { alignment: center; GhostButton { label: "Don't ask again"; clicked => { Store.permission-answer(2); } } }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+            }
+
+            // Notice from the engine (e.g. "feedback loop: ...").
+            if Store.notice != "" : Rectangle {
+                background: Theme.card;
+                HorizontalLayout {
+                    padding: Theme.s2;
+                    padding-left: Theme.s5;
+                    padding-right: Theme.s4;
+                    spacing: Theme.s3;
+                    VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.warn; } }
+                    Text { text: Store.notice; color: Theme.text; font-size: Theme.f-md; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; GhostButton { label: "Dismiss"; clicked => { Store.notice = ""; } } }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+            }
+
+            // Workspace.
+            HorizontalLayout {
+                vertical-stretch: 1;
+                padding: Theme.s4;
+                spacing: Theme.s4;
+                if root.page == 0 : MixerPage { horizontal-stretch: 1; }
+                if root.page == 2 : AppsPage { horizontal-stretch: 1; }
+                if root.page == 1 : RoutingPage { horizontal-stretch: 1; }
+                if root.page == 3 : AudioPage { horizontal-stretch: 1; }
+                if root.page == 4 : DiagnosticsPage { horizontal-stretch: 1; }
+                if root.page == 5 : SettingsPage { horizontal-stretch: 1; }
+                if root.page == 6 : RecordPage { horizontal-stretch: 1; }
+                if root.inspector-open : InspectorPanel {
+                    close => { Store.select(0, -1); }
+                }
+            }
+        }
+    }
+}

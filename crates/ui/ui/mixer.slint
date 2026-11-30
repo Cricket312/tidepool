@@ -1,0 +1,299 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Chip, HSlider, Fader, StereoMeter, SectionTitle, Icon } from "widgets.slint";
+import { Store, StripData, BusData, MeterData } from "store.slint";
+import { ChannelHeader } from "channel.slint";
+
+global Fmt {
+    public pure function db-text(db: float) -> string {
+        if (db <= -80) { return "-∞"; }
+        return (db > 0 ? "+" : "") + round(db * 10) / 10;
+    }
+}
+
+component StripView inherits Rectangle {
+    in property <StripData> data;
+    in property <MeterData> meter;
+    in property <bool> selected;
+    in property <int> index;
+    in property <int> count;
+    width: 126px;
+    background: selected ? Theme.card-hover : Theme.card;
+    border-radius: Theme.r-md;
+    border-width: 1px;
+    border-color: selected ? root.data.color.with-alpha(0.65) : Theme.border;
+    animate background, border-color { duration: Theme.fast; }
+
+    TouchArea {
+        clicked => { Store.select(1, root.data.id); }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) { header.open-menu(); }
+        }
+    }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        header := ChannelHeader {
+            name: root.data.name;
+            subtitle: root.data.source;
+            subtitle-warn: !root.data.has-input;
+            color: root.data.color;
+            index: root.index;
+            count: root.count;
+            noun: "strip";
+            dev-open-menu: Store.dev-menu-id == root.data.id;
+            clicked => { Store.select(1, root.data.id); }
+            rename(n) => { Store.rename-strip(root.data.id, n); }
+            recolor(c) => { Store.strip-color(root.data.id, c); }
+            move(d) => { Store.move-strip(root.data.id, d); }
+            remove => { Store.remove-strip(root.data.id); }
+        }
+
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 2px;
+            HorizontalLayout {
+                Text { text: "Gain"; color: Theme.text-3; font-size: Theme.f-xs; horizontal-stretch: 1; }
+                Text { text: root.data.gain-text; color: Theme.text-2; font-size: Theme.f-xs; }
+            }
+            HSlider {
+                value: root.data.gain-norm;
+                default-value: 40 / 64;
+                fill-color: root.data.color;
+                changed(v) => { Store.strip-gain(root.data.id, v); }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 4px;
+            Chip { label: "Gate"; on: root.data.gate-on; horizontal-stretch: 1; font-size: Theme.f-xs; clicked => { Store.strip-toggle(root.data.id, "gate"); } }
+            Chip { label: "EQ"; on: root.data.eq-on; horizontal-stretch: 1; font-size: Theme.f-xs; clicked => { Store.strip-toggle(root.data.id, "eq"); } }
+            Chip { label: "Comp"; on: root.data.comp-on; horizontal-stretch: 1; font-size: Theme.f-xs; clicked => { Store.strip-toggle(root.data.id, "comp"); } }
+        }
+
+        // Routing: one chip per bus, wrapping three per row.
+        Rectangle {
+            vertical-stretch: 0;
+            height: ceil(root.data.routes.length / 3) * 26px - 4px;
+            for r[i] in root.data.routes : Chip {
+                x: mod(i, 3) * ((root.width - 20px - 8px) / 3 + 4px);
+                y: floor(i / 3) * 26px;
+                width: (root.width - 20px - 8px) / 3;
+                label: r.label;
+                on: r.on;
+                on-color: r.color;
+                clicked => { Store.strip-route(root.data.id, r.bus-id); }
+            }
+        }
+
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 2px;
+            HorizontalLayout {
+                Text { text: "Balance"; color: Theme.text-3; font-size: Theme.f-xs; horizontal-stretch: 1; }
+                Text { text: root.data.pan-text; color: Theme.text-2; font-size: Theme.f-xs; }
+            }
+            HSlider {
+                value: root.data.pan-norm;
+                default-value: 0.5;
+                centered: true;
+                fill-color: root.data.color;
+                changed(v) => { Store.strip-pan(root.data.id, v); }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            vertical-stretch: 1;
+            fader := Fader {
+                value-db: root.data.fader-db;
+                tint: root.data.color;
+                changed(db) => { Store.strip-fader(root.data.id, db); }
+            }
+            StereoMeter {
+                peak-l: root.meter.peak-l;
+                peak-r: root.meter.peak-r;
+                rms-l: root.meter.rms-l;
+                rms-r: root.meter.rms-r;
+                hold-l: root.meter.hold-l;
+                hold-r: root.meter.hold-r;
+                clipped: root.meter.clip;
+            }
+        }
+
+        Text {
+            vertical-stretch: 0;
+            text: Fmt.db-text(fader.dragging ? fader.shown-db-out : root.data.fader-db) + " dB";
+            color: Theme.text;
+            font-size: Theme.f-md;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 4px;
+            Chip { label: "Mono"; on: root.data.mono; horizontal-stretch: 2; font-size: Theme.f-xs; on-color: Theme.text-2; clicked => { Store.strip-toggle(root.data.id, "mono"); } }
+            Chip { label: "Ø"; on: root.data.invert; horizontal-stretch: 1; font-size: Theme.f-xs; on-color: Theme.text-2; clicked => { Store.strip-toggle(root.data.id, "invert"); } }
+        }
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 4px;
+            Chip { label: "M"; height: 26px; on: root.data.mute; on-color: Theme.mute; horizontal-stretch: 1; clicked => { Store.strip-toggle(root.data.id, "mute"); } }
+            Chip { label: "S"; height: 26px; on: root.data.solo; on-color: Theme.solo; horizontal-stretch: 1; clicked => { Store.strip-toggle(root.data.id, "solo"); } }
+        }
+    }
+}
+
+component BusView inherits Rectangle {
+    in property <BusData> data;
+    in property <MeterData> meter;
+    in property <bool> selected;
+    in property <int> index;
+    in property <int> count;
+    width: 114px;
+    background: selected ? Theme.card-hover : Theme.card;
+    border-radius: Theme.r-md;
+    border-width: 1px;
+    border-color: selected ? root.data.color.with-alpha(0.65) : Theme.border;
+    animate background, border-color { duration: Theme.fast; }
+
+    TouchArea {
+        clicked => { Store.select(2, root.data.id); }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) { header.open-menu(); }
+        }
+    }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        header := ChannelHeader {
+            name: root.data.name;
+            subtitle: root.data.device;
+            color: root.data.color;
+            show-dot: true;
+            dot-ok: root.data.ok;
+            menu-align-right: true;
+            index: root.index;
+            count: root.count;
+            noun: "bus";
+            dev-open-menu: Store.dev-menu-id == root.data.id;
+            clicked => { Store.select(2, root.data.id); }
+            rename(n) => { Store.rename-bus(root.data.id, n); }
+            recolor(c) => { Store.bus-color(root.data.id, c); }
+            move(d) => { Store.move-bus(root.data.id, d); }
+            remove => { Store.remove-bus(root.data.id); }
+        }
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 4px;
+            Chip { label: "EQ"; on: root.data.eq-on; horizontal-stretch: 1; font-size: Theme.f-xs; clicked => { Store.bus-toggle(root.data.id, "eq"); } }
+            Chip {
+                label: "Limit";
+                on: root.data.limiter;
+                on-color: root.meter.gr < -0.5 ? Theme.warn : Theme.accent;
+                horizontal-stretch: 1;
+                font-size: Theme.f-xs;
+                clicked => { Store.bus-toggle(root.data.id, "limiter"); }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            vertical-stretch: 1;
+            fader := Fader {
+                value-db: root.data.fader-db;
+                tint: root.data.color;
+                changed(db) => { Store.bus-fader(root.data.id, db); }
+            }
+            StereoMeter {
+                peak-l: root.meter.peak-l;
+                peak-r: root.meter.peak-r;
+                rms-l: root.meter.rms-l;
+                rms-r: root.meter.rms-r;
+                hold-l: root.meter.hold-l;
+                hold-r: root.meter.hold-r;
+                clipped: root.meter.clip;
+            }
+        }
+        Text {
+            vertical-stretch: 0;
+            text: Fmt.db-text(fader.dragging ? fader.shown-db-out : root.data.fader-db) + " dB";
+            color: Theme.text;
+            font-size: Theme.f-md;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Chip { label: "Mute"; height: 26px; vertical-stretch: 0; on: root.data.mute; on-color: Theme.mute; clicked => { Store.bus-toggle(root.data.id, "mute"); } }
+    }
+}
+
+component AddTile inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    width: 44px;
+    border-radius: Theme.r-md;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.accent.with-alpha(0.5) : Theme.border;
+    background: ta.has-hover ? Theme.accent-soft : transparent;
+    animate background, border-color { duration: Theme.fast; }
+    VerticalLayout {
+        alignment: center;
+        spacing: 6px;
+        HorizontalLayout { alignment: center; Icon { icon: Icons.plus; tint: ta.has-hover ? Theme.accent : Theme.text-3; } }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MixerPage inherits Rectangle {
+    HorizontalLayout {
+        spacing: Theme.s4;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Theme.s2;
+            SectionTitle { text: "INPUTS"; }
+            sv := ScrollView {
+                content-width: max(self.visible-width, row.preferred-width);
+                content-height: self.visible-height;
+                row := HorizontalLayout {
+                    height: sv.visible-height;
+                    spacing: 10px;
+                    alignment: start;
+                    for s[i] in Store.strips : StripView {
+                        data: s;
+                        index: i;
+                        count: Store.strips.length;
+                        meter: Store.strip-meters[i];
+                        selected: Store.selected-kind == 1 && Store.selected-id == s.id;
+                    }
+                    AddTile { clicked => { Store.add-strip(); } }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.border; }
+        VerticalLayout {
+            spacing: Theme.s2;
+            SectionTitle { text: "OUTPUTS"; }
+            HorizontalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                for b[i] in Store.buses : BusView {
+                    data: b;
+                    index: i;
+                    count: Store.buses.length;
+                    meter: Store.bus-meters[i];
+                    selected: Store.selected-kind == 2 && Store.selected-id == b.id;
+                }
+                AddTile { clicked => { Store.add-bus(); } }
+            }
+        }
+    }
+}

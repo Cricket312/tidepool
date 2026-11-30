@@ -1,0 +1,119 @@
+# Local API
+
+The engine serves every client (the Tidepool window, the macro pad companion, Aqua Glass, scripts) over one local named pipe.
+
+- **Pipe:** `\\.\pipe\tidepool-engine-<USERNAME>` (non-alphanumeric characters removed from the user name).
+- **Framing:** one JSON object per line, UTF-8, `\n`-terminated. Lines are limited to 1 MiB.
+- **Access:** current Windows user and SYSTEM only. Remote clients are rejected. Low-integrity processes and AppContainers can't connect.
+- **Versioning:** `protocol` is currently `2` (2 added virtual cables, route delays and permission requests). Clients should check `Event::Hello.protocol` and ignore unknown fields.
+- **Types:** the canonical definitions are in `crates/proto/src/ipc.rs` and `crates/proto/src/model.rs`.
+
+## Lifecycle
+
+1. Connect. The engine immediately sends `{"ev":"hello","server":"tidepool-engine","protocol":2,"version":"0.1.0"}`.
+2. Send `{"op":"get_state"}` to receive the full config, devices and stream status.
+3. Optionally send `{"op":"subscribe_meters","hz":30}`.
+4. Send commands. Each applied command is broadcast to **all** clients as `applied` with an increasing `rev`. Apply it to your copy of the config. If `rev` skips a number, send `get_state` again.
+
+## Requests (`op`)
+
+| op | Fields | Reply |
+|---|---|---|
+| `hello` | `client`, `protocol` | (none) |
+| `get_state` | | `state` |
+| `command` | `command` (see below) | `applied` broadcast, or `error` |
+| `subscribe_meters` | `hz` (1–60; 0 stops) | `meters` stream |
+| `list_devices` | | `devices` |
+| `list_sessions` | | `sessions` |
+| `set_session_volume` | `session` (id), `volume` 0–1 | `sessions` broadcast |
+| `set_session_mute` | `session`, `on` | `sessions` broadcast |
+| `set_app_device` | `pid`, `flow` ("render"/"capture"), `device_id` (null = Windows default) | `sessions` broadcast; needs permission (`set_app_devices_permission`), otherwise a `permission_request` with kind `change_app_devices` |
+| `get_stats` | | `stats` (averages since this client's previous `get_stats`) |
+| `start_recording` | | `status` broadcast with `recording` (or `error`: no tracks chosen, already recording, folder not writable) |
+| `stop_recording` | | `status` broadcast; the files are finished |
+| `list_factory_presets` | | `factory_presets`: `effects` (`key`, `name` and the effect's settings) and `chains` (`key`, `name`, `about`, `effects`) |
+| `restart_audio` | | `state` after the streams reopen |
+| `shutdown` | | engine exits (saves config first) |
+
+## Commands (`command.cmd`)
+
+Strips (at most 128): `add_strip {name?, source?}`, `remove_strip {strip}`, `move_strip {strip, to_index}`, `set_strip_name`, `set_strip_color {strip, color:"#RRGGBB"}`, `set_strip_source {strip, source}`, `set_gain {strip, db}`, `set_fader {strip, db}` (−80 = off), `set_pan {strip, pan}` (−1..1), `set_mute`, `set_solo`, `set_mono`, `set_invert {strip, on}`, `set_route {strip, bus, on, level_db?}`, `set_gate {strip, gate}`, `set_comp {strip, comp}` (these two edit the first gate / compressor in the strip's effect chain, adding one if there is none).
+
+EQ (strip or bus): `set_eq {target, eq}`, `set_eq_band {target, index, band}`, `set_eq_enabled {target, on}`. `target` is `{"kind":"strip","id":3}` or `{"kind":"bus","id":1}`.
+
+Effect chains (strip or bus; `target` as for EQ): every strip and bus has `effects` (in processing order) and `effects_bypass` in its config. Each effect is `{"id":12,"enabled":true,"mix":1.0,"type":"compressor","threshold_db":-18.0,...}`; `mix` (wet share, 0–1) is left out when 1. Types: `eq` (`bands`), `graphic_eq`, `filter`, `gate`, `denoise`, `expander`, `compressor`, `ducker`, `multiband`, `limiter`, `de_esser`, `agc`, `loudness`, `width`, `phase`, `bass_enhancer`, `exciter`, `delay`, `reverb`, `pitch_shift`. A compressor or ducker can have `"key":{"kind":"strip","id":5}` (or `"bus"`): the sidechain key, left out when there is none.
+- `add_effect {target, effect_type, index?}` (at most 16 per chain; default parameters, on);
+- `remove_effect {target, effect}`, `move_effect {target, effect, to_index}`, `duplicate_effect {target, effect}` (a copy right after it, new id);
+- `set_effect_enabled {target, effect, on}`, `set_effect_mix {target, effect, mix}`;
+- `set_effect_param {target, effect, param, value}`: one parameter by key, clamped to its range. Keys: gate `threshold`, `hysteresis`, `range`, `attack`, `hold`, `release`; compressor `threshold`, `ratio`, `knee`, `attack`, `release`, `makeup`; EQ `b1.on`, `b1.kind` (0 peak, 1 low shelf, 2 high shelf, 3 low-pass, 4 high-pass, 5 band-pass, 6 notch, 7 all-pass), `b1.freq`, `b1.gain`, `b1.q` for each band; graphic EQ `g1`…`g10` (31.5 Hz…16 kHz, dB); ducker `threshold` (the key level it reacts to), `amount` (dB down), `attack`, `hold`, `release`; denoise `mode` (0 voice, 1 steady), `reduction` (dB, the most it turns noise down); filter `mode` (0 high-pass, 1 low-pass, 2 band-pass, 3 notch), `freq`, `q`, `steep` (0/1: 24 dB/octave); expander `threshold`, `ratio`, `range`, `attack`, `release`; multiband `low_hz`, `high_hz`, `low.threshold`, `low.ratio`, `low.gain` (same for `mid.` and `high.`), `attack`, `release`; limiter `ceiling`, `release`, `lookahead`; de-esser `freq`, `threshold`, `range`; AGC `target`, `max_gain`, `max_cut`, `speed` (ms), `gate`; loudness `target` (LUFS), `max_gain`, `max_cut`, `speed` (s); width `width` (%); phase `invert_left`, `invert_right`, `delay_left`, `delay_right`; bass enhancer and exciter `freq`, `drive`, `amount`; delay `time`, `feedback`, `high_cut`, `ping_pong`; reverb `size`, `damping`, `width`, `pre_delay`; pitch shift `semitones`, `window`. Toggles take 0 or 1, choices their index. The units and ranges are in each effect's parameter descriptions (`EffectKind::params`);
+- `set_effect {target, effect, kind}`: all parameters at once (same type);
+- `set_chain_bypass {target, on}`;
+- `set_effect_key {target, effect, key}`: the sidechain key of a compressor or ducker, `{"kind":"strip"|"bus","id":N}`, or `null` for none. Refused for other types, for the effect's own strip or bus, and for one that doesn't exist. Removing a strip or bus clears the keys that used it.
+
+Presets: the user's own are in the config as `presets: {"effects": [...], "chains": [...]}`. An effect preset is `{"id":40,"name":"Squash","type":"compressor","ratio":6.0,...}`, the same as an effect but without its key slot. A chain preset is `{"id":41,"name":"Voice","effects":[...]}`. A sidechain key is kept by name, `"key":{"strip":"Microphone"}`. Factory presets are built in: `list_factory_presets` gives their keys. A preset is named as `{"factory":"voice-clean"}` or `{"user":41}`.
+- `save_effect_preset {target, effect, name}`, `save_chain_preset {target, name}`: an existing preset with the same name (and, for effects, the same type) is updated;
+- `load_effect_preset {target, effect, preset}`: settings and mix from a preset of the same type; the effect stays on or off. A key named in the preset is connected if that strip or bus exists;
+- `add_effect_from_preset {target, preset, index?}`;
+- `load_chain_preset {target, preset}`: replaces the whole chain (new effect ids, bypass off). Keys connect by name, never to the chain's own strip or bus;
+- `rename_preset {preset: id, name}`, `delete_preset {preset: id}`;
+- `import_presets {presets: {"effects": [...], "chains": [...]}}`: adds them, with " (2)" after names already taken and settings clamped into range. The file format is the same object plus `"tidepool_presets": 1` (Settings → Presets → Import/Export).
+
+Names are 1–64 characters; at most 500 effect presets and 500 chain presets. A refused preset command changes nothing.
+
+Recorder settings (in the config as `recording: {"folder": "D:\Rec", "format": "wav24"|"wav_float", "tracks": [{"kind":"strip","id":3}, {"kind":"bus","id":1}]}`; no folder means Music\Tidepool Recordings): `set_record_tracks {tracks}` (at most 32, each strip or bus once), `set_record_folder {folder}` (null for the default), `set_record_format {format}`. A running recording keeps its tracks; changes apply to the next one. The status has `record_folder` (where recordings go) and, once one has started, `recording`: `{active, seconds, folder, files: [{name, bytes}], lost_ms, message}`.
+The EQ commands above (`set_eq`, `set_eq_band`, `set_eq_enabled`) edit the chain's first EQ. Effect edits never reopen audio streams.
+
+Buses (at most 64): `add_bus {name?, output?}`, `remove_bus`, `move_bus {bus, to_index}` (the first bus with a device is the engine clock, so moving buses reopens streams), `set_bus_name`, `set_bus_color`, `set_bus_output {bus, output}`, `set_bus_fader {bus, db}`, `set_bus_mute`, `set_bus_limiter {bus, on}`.
+
+Engine: `set_engine {settings: {sample_rate, low_latency, output_latency: "standard"|"low"}}`.
+
+Routing: `set_route_delay {strip, bus, ms}` (0–500, latency compensation; the route must exist; applied live without reopening streams), `set_route_options {strip, bus, pre_fader?, channels?: "stereo"|"mono"|"left"|"right"|"swap"}`, `set_bus_send {from, to, on, level_db?}` (submix), `set_mix_minus {bus, mix_minus: {exclude:[strip ids]} | null}`, `set_bus_delay {bus, ms}` (0–500), `set_bus_mono {bus, on}`. Routing changes that would create a feedback loop (a circle of bus sends, or a cable heard by a strip whose audio reaches a bus playing into that same cable) are refused with an `error` explaining the loop; nothing changes.
+
+Virtual cables:
+- `add_cable {name?, model?: "uac1"|"uac2"}` (at most 8; names unique; parentheses removed);
+- `remove_cable {cable}` (strips and buses using it fall back to none);
+- `set_cable_name {cable, name}`, `set_cable_model {cable, model}`, `set_cable_enabled {cable, on}`: these re-attach the cable;
+- `set_cable_format {cable, rate, channels}`: UAC2 cables only (UAC1 is 48 kHz stereo). `rate`: 44100, 48000, 88200, 96000, 176400 or 192000; `channels`: 2, 4, 6 or 8. Each format is its own Windows device with the format in its name ("Speakers (Tracks 8ch 96k)", "Line (Tracks 8ch 96k)"; 48 kHz stereo keeps the plain name), because Windows caches a device's format. Going back to a format used before brings back that device, so apps that picked it find it again. Strips and buses using channels the cable no longer has fall back to channels 1-2. Switching a cable to UAC1 resets it to 48 kHz stereo;
+- `set_cable_tap {cable, tap: "loopback"|"usb"}`;
+- `set_preserve_defaults {on}`;
+- `set_defaults_permission {permission: "ask"|"granted"|"denied"}`. Granting it while a restore is waiting performs the restore at once;
+- `set_usbip_receive {mode: "zero_copy"|"low_latency"}`: usbip-win2's receive mode. It re-attaches all cables;
+- `set_app_devices_permission {permission}`: whether Tidepool may change which device an app uses (`set_app_device`). Granting it while a change is waiting applies that change.
+
+Out-of-range values are clamped, never rejected. Unknown ids return `error`.
+
+Sources: `{"type":"app","process":"firefox"}` (one app and its child processes, by executable name without ".exe"; Tidepool refuses itself), `{"type":"none"}`, `{"type":"input","device_id":null,"channels":{"mode":"mono","ch":0}}` (`device_id: null` follows the Windows default, but never onto a Tidepool cable; channel modes are `auto`, `mono {ch}`, `stereo {left,right}`, 0-based), `{"type":"tone","freq":1000,"level_db":-20}`, `{"type":"cable","cable":5}` (what apps play into cable 5; on a multichannel cable add `"channels"` like an input, e.g. `{"mode":"stereo","left":4,"right":5}` for channels 5-6; default channels 1-2).
+
+Bus outputs: `{"type":"none"}`, `{"type":"device","device_id":null}`, `{"type":"cable","cable":5}` (apps recording from cable 5 hear the bus). On a multichannel cable, `"first_channel"` (0-based, default 0) picks the pair the bus fills, so several buses can share one cable: `{"type":"cable","cable":5,"first_channel":2}` is channels 3-4. Unfed channels are silent; two buses on the same pair: the first one (in bus order) plays, the other reports an error. Channels a cable doesn't have are refused.
+
+Outputs: `{"type":"none"}`, `{"type":"device","device_id":null}`, `{"type":"cable","cable":6}` (apps recording from cable 6's microphone hear this bus).
+
+## Events (`ev`)
+
+`hello`, `state {rev, config, devices, status}`, `applied {rev, command}`, `devices`, `sessions`, `status`, `meters {strips:[...], buses:[...]}`, `stats {...}`, `error {message}`, `activate` (sent to the window when the tray's "Open mixer" is used while it's open), `shutting_down` (the engine is exiting on purpose, so clients shouldn't restart it), `permission_request {kind: "restore_default_devices", message}` (the engine needs the user's OK before changing a Windows setting; answer with `set_defaults_permission`. It's re-sent to a window that connects while the request is open, and the engine opens the window if none is connected).
+
+Status additions:
+- `status.cables: [{id, name, attached, playback_endpoint, recording_endpoint, error, packets:[out,in], late_ms_max}]`;
+- `status.cables_unavailable` (e.g. usbip-win2 not installed);
+- per stream (`inputs[]`, `outputs[]`): `underruns`, `overruns` and `bridge_ms`, the stream's current clock-bridge cushion. It grows by 2 ms per underrun and shrinks by 1 ms per clean minute.
+
+Devices that belong to a cable carry `"cable": <id>`.
+
+Clients should ignore events they don't recognise; new ones are added without a protocol bump. Match meters to strips by `id`, not by position: the engine's order can differ from the display order after a reorder.
+
+Send `{"op":"hello","client":"<name>",...}` with a stable name. The window uses `tidepool-ui`, which the tray relies on to find it.
+
+Meter entries: `{"id":3,"peak":[l,r],"rms":[l,r],"clip":false,"gr_db":-3.2,"gate_open":true}`. Values are linear. `peak` is the maximum since the previous frame you received, so slow subscribers don't miss peaks.
+
+## Examples
+
+```
+tidepool-engine --send '{"op":"command","command":{"cmd":"set_fader","strip":3,"db":-6}}'
+tidepool-engine --send '{"op":"command","command":{"cmd":"set_route","strip":3,"bus":1,"on":true,"level_db":-3}}'
+tidepool-engine --send '{"op":"command","command":{"cmd":"set_eq_band","target":{"kind":"strip","id":3},"index":1,"band":{"enabled":true,"kind":"peak","freq":1000,"gain_db":6,"q":1}}}'
+```
+
+## Planned for integrations (Phase 7)
+- Per-client capability tokens, so a macro pad can control volumes without being able to change routing.
+- Aqua Glass PCM over shared memory (a dedicated, driver-free channel).
+- Name-based addressing (e.g. `"strip":"Microphone"`) for simple clients.

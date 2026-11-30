@@ -1,0 +1,838 @@
+//! The engine's control loop: owns the config (source of truth), the audio
+//! engine, connected clients, and the tray. Single-threaded: everything that
+//! changes state arrives as a `Ctl` message.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::time::{Duration, Instant};
+
+use tidepool_engine::engine::{DefaultOverride, Engine, EngineEvent, RawStats};
+use tidepool_engine::recorder::{folder_name_now, Recording, TrackSpec};
+use tidepool_engine::win::{devices, notify::DeviceChange, sessions};
+use tidepool_proto::ipc::{
+    ChannelMeter, DeviceInfo, EngineStats, EngineStatus, Event, Flow, MeterFrame, PermissionKind, Request, PROTOCOL_VERSION,
+};
+use tidepool_proto::model::{BusOutput, Command, MixerConfig, Permission, StripSource};
+
+use crate::cables::{CableEvent, CableManager};
+use crate::defaults::{DefaultsGuard, Outcome};
+use crate::tray::{Tray, TrayAction};
+use crate::{autostart, config::ConfigStore, info, procstats, warn};
+
+pub type ClientId = u64;
+
+pub enum Ctl {
+    Connected { id: ClientId, tx: SyncSender<Event> },
+    Gone(ClientId),
+    Request { id: ClientId, req: Request },
+    Engine(EngineEvent),
+    Device(DeviceChange),
+    Tray(TrayAction),
+    Cable(CableEvent),
+}
+
+struct Client {
+    name: String,
+    tx: SyncSender<Event>,
+    meter_interval: Option<Duration>,
+    last_meter: Instant,
+    /// Meter data accumulated between this client's sends (peaks max'ed),
+    /// so slower subscribers don't miss peaks.
+    pending: Option<MeterFrame>,
+    last_stats: Option<(Instant, RawStats)>,
+}
+
+fn merge_meter(acc: &mut ChannelMeter, m: &ChannelMeter) {
+    acc.peak[0] = acc.peak[0].max(m.peak[0]);
+    acc.peak[1] = acc.peak[1].max(m.peak[1]);
+    acc.rms = m.rms;
+    acc.clip |= m.clip;
+    acc.gr_db = acc.gr_db.min(m.gr_db);
+    acc.gate_open = m.gate_open;
+}
+
+fn merge_frame(acc: &mut Option<MeterFrame>, f: &MeterFrame) {
+    match acc {
+        Some(a) if a.strips.len() == f.strips.len() && a.buses.len() == f.buses.len() => {
+            for (x, y) in a.strips.iter_mut().zip(&f.strips) {
+                merge_meter(x, y);
+            }
+            for (x, y) in a.buses.iter_mut().zip(&f.buses) {
+                merge_meter(x, y);
+            }
+        }
+        _ => *acc = Some(f.clone()),
+    }
+}
+
+pub struct Server {
+    config: MixerConfig,
+    store: ConfigStore,
+    en: devices::Enumerator,
+    engine: Engine,
+    ev_tx: Sender<EngineEvent>,
+    rev: u64,
+    clients: HashMap<ClientId, Client>,
+    devices: Vec<DeviceInfo>,
+    dirty_since: Option<Instant>,
+    rebuild_at: Option<Instant>,
+    retry_budget: u32,
+    cpu: procstats::CpuMeter,
+    cores: f32,
+    last_meter_take: Instant,
+    tray: Option<Tray>,
+    /// Set when the engine was started with --data-dir; passed on to the
+    /// window it launches and to the autostart entry.
+    custom_data_dir: Option<PathBuf>,
+    /// Cached; the registry is read at start and after toggling only.
+    autostart_on: bool,
+    shutdown: bool,
+    cables: CableManager,
+    guard: DefaultsGuard,
+    /// An unanswered permission request, re-sent to windows that connect.
+    pending_permission: Option<String>,
+    /// An app-device change waiting for permission: (pid, flow, device, message).
+    pending_app_device: Option<(u32, Flow, Option<String>, String)>,
+    /// The next rebuild must reopen every stream ("Restart audio engine").
+    full_restart: bool,
+    /// The recorder: running, or the last recording (for its status).
+    recording: Option<Recording>,
+    last_rec_status: Instant,
+    rec_reported_active: bool,
+}
+
+impl Server {
+    pub fn new(
+        mut config: MixerConfig,
+        store: ConfigStore,
+        en: devices::Enumerator,
+        ctl_tx: Sender<Ctl>,
+        custom_data_dir: Option<PathBuf>,
+    ) -> Self {
+        let (ev_tx, ev_rx) = mpsc::channel::<EngineEvent>();
+        {
+            let tx = ctl_tx.clone();
+            std::thread::Builder::new()
+                .name("tp-events".into())
+                .spawn(move || {
+                    for e in ev_rx {
+                        if tx.send(Ctl::Engine(e)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .expect("event thread");
+        }
+        config.sanitize();
+        // Export (and start attaching) cables before the first engine build,
+        // so cable strips and buses connect right away.
+        let mut cables = CableManager::new(&config.virtual_devices, ctl_tx.clone());
+        let mut guard = DefaultsGuard::default();
+        if config.virtual_devices.cables.iter().any(|c| c.enabled) {
+            guard.before_attach(&en, &|_| false);
+        }
+        cables.sync(&config.virtual_devices);
+        let engine = Engine::start(&config, ev_tx.clone(), &cables.ports(), &DefaultOverride::default());
+        info!("audio started at {} Hz", config.engine.sample_rate);
+        let tray = Tray::start(ctl_tx);
+        if tray.is_none() {
+            warn!("tray icon unavailable");
+        }
+        let s = Self {
+            devices: devices::list(&en).unwrap_or_default(),
+            config,
+            store,
+            en,
+            engine,
+            ev_tx,
+            rev: 0,
+            clients: HashMap::new(),
+            dirty_since: None,
+            rebuild_at: None,
+            retry_budget: 3,
+            cpu: procstats::CpuMeter::new(),
+            cores: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f32,
+            last_meter_take: Instant::now(),
+            tray,
+            custom_data_dir,
+            autostart_on: autostart::is_enabled(),
+            shutdown: false,
+            cables,
+            guard,
+            pending_permission: None,
+            pending_app_device: None,
+            full_restart: false,
+            recording: None,
+            last_rec_status: Instant::now(),
+            rec_reported_active: false,
+        };
+        s.update_tray();
+        s
+    }
+
+    fn broadcast(&mut self, ev: &Event) {
+        self.clients.retain(|_, c| !matches!(c.tx.try_send(ev.clone()), Err(TrySendError::Disconnected(_))));
+    }
+
+    fn reply(&self, id: ClientId, ev: Event) {
+        if let Some(c) = self.clients.get(&id) {
+            let _ = c.tx.try_send(ev);
+        }
+    }
+
+    fn status(&self) -> EngineStatus {
+        let mut st = self.engine.status();
+        st.cables = self.cables.status();
+        st.cables_unavailable = self.cables.unavailable();
+        st.recording = self.recording.as_ref().map(|r| r.status());
+        st.record_folder = self.recordings_base().map(|p| p.display().to_string()).unwrap_or_default();
+        st
+    }
+
+    fn state_event(&self) -> Event {
+        Event::State { rev: self.rev, config: self.config.clone(), devices: self.devices.clone(), status: self.status() }
+    }
+
+    fn refresh_devices(&mut self) {
+        let mut list = devices::list(&self.en).unwrap_or_default();
+        for d in &mut list {
+            d.cable = self.cables.cable_for(d);
+        }
+        self.devices = list;
+    }
+
+    fn is_cable_id(&self, id: &str) -> bool {
+        self.devices.iter().any(|d| d.id == id && d.cable.is_some())
+    }
+
+    fn device_name(&self, id: &str) -> String {
+        self.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_else(|| id.to_string())
+    }
+
+    /// Remember Windows' defaults, then (re)attach cables as configured.
+    fn sync_cables(&mut self) {
+        if self.config.virtual_devices.cables.iter().any(|c| c.enabled) {
+            let mut g = std::mem::take(&mut self.guard);
+            g.before_attach(&self.en, &|id| self.is_cable_id(id));
+            self.guard = g;
+        }
+        self.cables.sync(&self.config.virtual_devices);
+    }
+
+    /// What "follow the Windows default" streams should use instead while
+    /// Windows points the default at one of Tidepool's own cables.
+    fn default_override(&self) -> DefaultOverride {
+        let (saved_render, saved_capture) = self.guard.saved_normal();
+        let pick = |flow: Flow, saved: Option<String>| -> Option<String> {
+            let cur = devices::default_id(&self.en, flow)?;
+            if !self.is_cable_id(&cur) {
+                return None;
+            }
+            saved.filter(|s| !self.is_cable_id(s)).or_else(|| {
+                self.devices.iter().find(|d| d.flow == flow && d.cable.is_none()).map(|d| d.id.clone())
+            })
+        };
+        DefaultOverride { render: pick(Flow::Render, saved_render), capture: pick(Flow::Capture, saved_capture) }
+    }
+
+    /// Would streams that follow the default for `flow` now open a different
+    /// device than the running ones use?
+    fn default_moved(&self, flow: Flow, status: &EngineStatus) -> bool {
+        let ov = self.default_override();
+        let effective = match flow {
+            Flow::Render => ov.render,
+            Flow::Capture => ov.capture,
+        }
+        .or_else(|| devices::default_id(&self.en, flow));
+        // The running stream of the first bus/strip that follows the default.
+        let running = match flow {
+            Flow::Render => {
+                let idx = self.config.buses.iter().filter(|b| !matches!(b.output, BusOutput::None)).position(|b| b.output == BusOutput::Device { device_id: None });
+                idx.and_then(|i| status.outputs.get(i)).map(|s| s.device_id.clone())
+            }
+            Flow::Capture => {
+                let idx = self
+                    .config
+                    .strips
+                    .iter()
+                    .filter(|s| matches!(s.source, StripSource::Input { .. } | StripSource::Cable { .. }))
+                    .position(|s| matches!(&s.source, StripSource::Input { device_id: None, .. }));
+                idx.and_then(|i| status.inputs.get(i)).map(|s| s.device_id.clone())
+            }
+        };
+        match (effective, running) {
+            (Some(e), Some(r)) => e != r,
+            _ => true,
+        }
+    }
+
+    fn start_engine(&self) -> Engine {
+        Engine::start(&self.config, self.ev_tx.clone(), &self.cables.ports(), &self.default_override())
+    }
+
+    /// Where recordings go: the configured folder, or Music\Tidepool Recordings.
+    fn recordings_base(&self) -> Option<PathBuf> {
+        self.config.recording.folder.as_ref().map(PathBuf::from).or_else(default_recordings_folder)
+    }
+
+    fn start_recording(&mut self) -> Result<(), String> {
+        if self.recording.as_ref().is_some_and(|r| r.is_active()) {
+            return Err("already recording".into());
+        }
+        let rc = &self.config.recording;
+        let tracks: Vec<TrackSpec> = rc
+            .tracks
+            .iter()
+            .filter_map(|t| {
+                let name = match *t {
+                    tidepool_proto::model::Target::Strip(id) => self.config.strip(id)?.name.clone(),
+                    tidepool_proto::model::Target::Bus(id) => self.config.bus(id)?.name.clone(),
+                };
+                Some(TrackSpec { source: *t, name })
+            })
+            .collect();
+        if tracks.is_empty() {
+            return Err("choose what to record first (Record page)".into());
+        }
+        let base = self.recordings_base().ok_or("there's no folder for recordings")?;
+        let (rec, taps) = Recording::start(&base, &folder_name_now(), tracks, self.engine.sample_rate(), rc.format)
+            .map_err(|e| format!("couldn't start recording in {}: {e}", base.display()))?;
+        if !self.engine.record(taps) {
+            return Err("the audio engine isn't responding".into());
+        }
+        info!("recording {} track(s) to {}", rc.tracks.len(), rec.status().folder);
+        // A finished recording before it is let go (its files are done).
+        self.recording = Some(rec);
+        self.rec_reported_active = true;
+        self.last_rec_status = Instant::now();
+        Ok(())
+    }
+
+    /// After a full engine restart: a running recording carries on into the
+    /// same files (a short gap), unless the sample rate changed.
+    fn recording_after_restart(&mut self) {
+        let rate = self.engine.sample_rate();
+        let Some(r) = self.recording.as_mut().filter(|r| r.is_active()) else { return };
+        if r.sample_rate() == rate {
+            let taps = r.reattach();
+            if self.engine.record(taps) {
+                info!("recording continues after the audio restart");
+                return;
+            }
+            r.stop(Some("stopped: the audio engine didn't respond after restarting".into()));
+        } else {
+            r.stop(Some(format!("stopped: the sample rate changed to {} kHz", rate as f32 / 1000.0)));
+        }
+        info!("recording stopped by the audio restart");
+    }
+
+    fn check_defaults(&mut self, granted_now: bool) {
+        let mut g = std::mem::take(&mut self.guard);
+        let is_cable = |id: &str| self.is_cable_id(id);
+        let name = |id: &str| self.device_name(id);
+        let outcome = if granted_now {
+            g.granted(&self.en, &is_cable, &name)
+        } else {
+            g.check(&self.en, &self.config.virtual_devices, &is_cable, &name)
+        };
+        self.guard = g;
+        match outcome {
+            Outcome::Nothing => {}
+            Outcome::Restored(list) => {
+                info!("kept default devices: {}", list.join(", "));
+                self.pending_permission = None;
+            }
+            Outcome::NeedPermission(message) => {
+                info!("asking for permission to restore default devices");
+                self.pending_permission = Some(message.clone());
+                let has_ui = self.clients.values().any(|c| c.name == "tidepool-ui");
+                self.broadcast(&Event::PermissionRequest { kind: PermissionKind::RestoreDefaultDevices, message });
+                if !has_ui {
+                    self.open_mixer();
+                }
+            }
+        }
+    }
+
+    /// The one path every change takes, whether from a client or the tray.
+    fn apply_command(&mut self, command: Command) -> Result<(), String> {
+        self.config.apply(&command)?;
+        self.rev += 1;
+        if command.changes_cables() {
+            self.sync_cables();
+        }
+        match &command {
+            Command::SetDefaultsPermission { permission: Permission::Granted } => self.check_defaults(true),
+            Command::SetDefaultsPermission { .. } => self.pending_permission = None,
+            Command::SetAppDevicesPermission { permission: Permission::Granted } => {
+                if let Some((pid, flow, device, _)) = self.pending_app_device.take() {
+                    self.apply_app_device(pid, flow, device.as_deref());
+                }
+            }
+            Command::SetAppDevicesPermission { .. } => self.pending_app_device = None,
+            _ => {}
+        }
+        if command.changes_streams() {
+            // Debounce: several quick structural edits = one rebuild.
+            self.rebuild_at = Some(Instant::now() + Duration::from_millis(250));
+        } else {
+            self.engine.apply(&self.config, &command);
+        }
+        self.dirty_since = Some(Instant::now());
+        let rev = self.rev;
+        self.broadcast(&Event::Applied { rev, command });
+        self.update_tray();
+        Ok(())
+    }
+
+    fn outputs_muted(&self) -> bool {
+        let mut devs = self.config.buses.iter().filter(|b| matches!(b.output, BusOutput::Device { .. })).peekable();
+        devs.peek().is_some() && devs.all(|b| b.mute)
+    }
+
+    fn mic_strips(&self) -> impl Iterator<Item = &tidepool_proto::model::StripConfig> {
+        self.config.strips.iter().filter(|s| matches!(s.source, StripSource::Input { .. }))
+    }
+
+    fn mics_muted(&self) -> bool {
+        let mut m = self.mic_strips().peekable();
+        m.peek().is_some() && m.all(|s| s.mute)
+    }
+
+    fn update_tray(&self) {
+        if let Some(t) = &self.tray {
+            let st = self.engine.status();
+            let failed = st.inputs.iter().chain(st.outputs.iter()).filter(|s| !s.ok).count();
+            let tip = if failed > 0 {
+                format!("Tidepool: {failed} device issue{}", if failed == 1 { "" } else { "s" })
+            } else if self.outputs_muted() {
+                "Tidepool: outputs muted".to_string()
+            } else {
+                format!("Tidepool: running at {} kHz", st.sample_rate as f32 / 1000.0)
+            };
+            t.update(self.outputs_muted(), self.mics_muted(), self.autostart_on, &tip);
+        }
+    }
+
+    fn handle_tray(&mut self, action: TrayAction) {
+        match action {
+            TrayAction::OpenMixer => self.open_mixer(),
+            TrayAction::ToggleOutputsMute => {
+                let on = !self.outputs_muted();
+                let ids: Vec<u32> =
+                    self.config.buses.iter().filter(|b| matches!(b.output, BusOutput::Device { .. })).map(|b| b.id).collect();
+                for bus in ids {
+                    let _ = self.apply_command(Command::SetBusMute { bus, on });
+                }
+            }
+            TrayAction::ToggleMicsMute => {
+                let on = !self.mics_muted();
+                let ids: Vec<u32> = self.mic_strips().map(|s| s.id).collect();
+                for strip in ids {
+                    let _ = self.apply_command(Command::SetMute { strip, on });
+                }
+            }
+            TrayAction::RestartAudio => {
+                self.full_restart = true;
+                self.rebuild_at = Some(Instant::now());
+            }
+            TrayAction::ToggleAutostart => {
+                let want = !self.autostart_on;
+                match std::env::current_exe() {
+                    Ok(exe) => {
+                        if let Err(e) = autostart::set(want, &exe, self.custom_data_dir.as_deref()) {
+                            warn!("changing start-with-Windows failed: {e}");
+                        } else {
+                            info!("start with Windows: {}", if want { "on" } else { "off" });
+                        }
+                    }
+                    Err(e) => warn!("can't locate engine executable: {e}"),
+                }
+                self.autostart_on = autostart::is_enabled();
+                self.update_tray();
+            }
+            TrayAction::Exit => self.shutdown = true,
+        }
+    }
+
+    /// Show the window: raise it if one is connected, otherwise launch it.
+    fn open_mixer(&mut self) {
+        let ui_ids: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.name == "tidepool-ui").map(|(id, _)| *id).collect();
+        if !ui_ids.is_empty() {
+            for id in ui_ids {
+                self.reply(id, Event::Activate);
+            }
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else { return };
+        let ui = exe.with_file_name("tidepool.exe");
+        let mut cmd = std::process::Command::new(&ui);
+        if let Some(d) = &self.custom_data_dir {
+            cmd.arg("--data-dir").arg(d);
+        }
+        if let Err(e) = cmd.spawn() {
+            warn!("couldn't open the mixer window ({}): {e}", ui.display());
+        }
+    }
+
+    fn handle_request(&mut self, id: ClientId, req: Request) {
+        match req {
+            Request::Hello { client, .. } => {
+                if let Some(c) = self.clients.get_mut(&id) {
+                    let ui = client == "tidepool-ui";
+                    c.name = client;
+                    if let (true, Some(message)) = (ui, self.pending_permission.clone()) {
+                        let _ = c.tx.try_send(Event::PermissionRequest { kind: PermissionKind::RestoreDefaultDevices, message });
+                    }
+                    if let (true, Some((_, _, _, message))) = (ui, self.pending_app_device.clone()) {
+                        let _ = c.tx.try_send(Event::PermissionRequest { kind: PermissionKind::ChangeAppDevices, message });
+                    }
+                }
+            }
+            Request::GetState => self.reply(id, self.state_event()),
+            Request::Command { command } => {
+                if let Err(e) = self.apply_command(command) {
+                    self.reply(id, Event::Error { message: e });
+                }
+            }
+            Request::SubscribeMeters { hz } => {
+                if let Some(c) = self.clients.get_mut(&id) {
+                    c.meter_interval = (hz > 0).then(|| Duration::from_secs_f64(1.0 / hz.clamp(1, 60) as f64));
+                    c.pending = None;
+                }
+            }
+            Request::ListDevices => {
+                self.refresh_devices();
+                self.reply(id, Event::Devices { devices: self.devices.clone() });
+            }
+            Request::ListSessions => match sessions::list(&self.en) {
+                Ok(s) => self.reply(id, Event::Sessions { sessions: s }),
+                Err(e) => self.reply(id, Event::Error { message: format!("list sessions: {e}") }),
+            },
+            Request::SetSessionVolume { session, volume } => {
+                let r = sessions::set_volume(&self.en, &session, volume);
+                self.session_result(id, r);
+            }
+            Request::SetAppDevice { pid, flow, device_id } => match self.config.virtual_devices.app_devices_permission {
+                Permission::Granted => self.apply_app_device(pid, flow, device_id.as_deref()),
+                Permission::Denied => self.reply(
+                    id,
+                    Event::Error {
+                        message: "changing apps' devices isn't allowed (Audio page → Permission to change apps' devices)".into(),
+                    },
+                ),
+                Permission::Ask => {
+                    let app = sessions::list(&self.en)
+                        .ok()
+                        .and_then(|l| l.into_iter().find(|s| s.pid == pid))
+                        .map(|s| s.process_name)
+                        .unwrap_or_else(|| format!("process {pid}"));
+                    let target = device_id.as_deref().map(|d| self.device_name(d)).unwrap_or_else(|| "the Windows default".into());
+                    let message = format!(
+                        "Allow Tidepool to change which device apps use? It would make {app} use {target}, \
+                         the same setting as Windows' \"App volume and device preferences\". Tidepool only does this when you ask for a specific app."
+                    );
+                    self.pending_app_device = Some((pid, flow, device_id, message.clone()));
+                    self.broadcast(&Event::PermissionRequest { kind: PermissionKind::ChangeAppDevices, message });
+                }
+            },
+            Request::SetSessionMute { session, on } => {
+                let r = sessions::set_mute(&self.en, &session, on);
+                self.session_result(id, r);
+            }
+            Request::ListFactoryPresets => {
+                let (effects, chains) = tidepool_proto::presets::factory_list();
+                self.reply(id, Event::FactoryPresets { effects, chains });
+            }
+            Request::GetStats => {
+                let st = self.stats_for(id);
+                self.reply(id, Event::Stats(st));
+            }
+            Request::RestartAudio => {
+                self.full_restart = true;
+                self.rebuild_at = Some(Instant::now());
+            }
+            Request::Shutdown => self.shutdown = true,
+            Request::StartRecording => match self.start_recording() {
+                Ok(()) => {
+                    let ev = Event::Status { status: self.status() };
+                    self.broadcast(&ev);
+                    self.update_tray();
+                }
+                Err(message) => self.reply(id, Event::Error { message }),
+            },
+            Request::StopRecording => {
+                if let Some(r) = self.recording.as_mut().filter(|r| r.is_active()) {
+                    r.stop(None);
+                    r.join();
+                    info!("recording stopped");
+                }
+                let ev = Event::Status { status: self.status() };
+                self.broadcast(&ev);
+                self.update_tray();
+            }
+        }
+    }
+
+    fn session_result(&mut self, id: ClientId, r: windows::core::Result<bool>) {
+        match r {
+            Ok(true) => {
+                if let Ok(s) = sessions::list(&self.en) {
+                    self.broadcast(&Event::Sessions { sessions: s });
+                }
+            }
+            Ok(false) => self.reply(id, Event::Error { message: "no such session".into() }),
+            Err(e) => self.reply(id, Event::Error { message: format!("session: {e}") }),
+        }
+    }
+
+    fn stats_for(&mut self, id: ClientId) -> EngineStats {
+        let raw = self.engine.raw_stats();
+        let now = Instant::now();
+        let mem = procstats::memory();
+        let cpu_one = self.cpu.sample();
+        let mut st = EngineStats {
+            blocks: raw.blocks,
+            input_underruns: raw.underruns,
+            input_overruns: raw.overruns,
+            output_glitches: raw.glitches,
+            engine_working_set_bytes: mem.working_set,
+            engine_private_bytes: mem.private_bytes,
+            engine_cpu_pct_one_core: cpu_one,
+            engine_cpu_pct_total: cpu_one / self.cores,
+            engine_threads: procstats::thread_count(),
+            max_block_us: raw.max_ns as f32 / 1000.0,
+            ..Default::default()
+        };
+        let sr = self.engine.sample_rate() as f64;
+        if let Some(c) = self.clients.get_mut(&id) {
+            if let Some((_, prev)) = &c.last_stats {
+                let blocks = raw.blocks.saturating_sub(prev.blocks).max(1);
+                let busy = raw.busy_ns.saturating_sub(prev.busy_ns) as f64;
+                let frames = raw.frames.saturating_sub(prev.frames) as f64;
+                let budget_ns = frames / sr * 1e9;
+                st.avg_block_us = (busy / blocks as f64 / 1000.0) as f32;
+                st.dsp_load_pct = if budget_ns > 0.0 { (busy / budget_ns * 100.0) as f32 } else { 0.0 };
+            }
+            c.last_stats = Some((now, raw));
+        }
+        st
+    }
+
+    fn handle_device(&mut self, change: DeviceChange) {
+        info!("device change: {change:?}");
+        self.refresh_devices();
+        if self.cables.resolve_endpoints(&self.devices) {
+            // A cable's endpoints appeared or went away: loopback taps
+            // need them, and cable endpoints must be marked before anything
+            // follows the Windows default.
+            self.refresh_devices();
+            self.rebuild_at = Some(Instant::now() + Duration::from_millis(300));
+        }
+        self.check_defaults(false);
+        let ev = Event::Devices { devices: self.devices.clone() };
+        self.broadcast(&ev);
+        self.retry_budget = 3;
+        let status = self.engine.status();
+        let any_failed = status.inputs.iter().chain(status.outputs.iter()).any(|s| !s.ok);
+        let follows_default = |flow: Flow| match flow {
+            Flow::Render => self.config.buses.iter().any(|b| b.output == BusOutput::Device { device_id: None }),
+            Flow::Capture => self.config.strips.iter().any(|s| matches!(&s.source, StripSource::Input { device_id: None, .. })),
+        };
+        let needs = match change {
+            // Only if the device "default" streams should use actually
+            // changed: a switch to one of Tidepool's cables keeps them on
+            // the previous device (loop protection), so it needs no rebuild.
+            DeviceChange::DefaultChanged(flow) => follows_default(flow) && self.default_moved(flow, &status),
+            _ => any_failed,
+        };
+        if needs {
+            self.rebuild_at = Some(Instant::now() + Duration::from_millis(500));
+        }
+    }
+
+    fn next_wake(&self) -> Instant {
+        let now = Instant::now();
+        let mut wake = now + Duration::from_secs(1);
+        for c in self.clients.values() {
+            if let Some(iv) = c.meter_interval {
+                wake = wake.min(c.last_meter + iv);
+            }
+        }
+        if let Some(t) = self.cables.next_wake() {
+            wake = wake.min(t);
+        }
+        if let Some(t) = self.rebuild_at {
+            wake = wake.min(t);
+        }
+        if let Some(t) = self.dirty_since {
+            wake = wake.min(t + Duration::from_secs(1));
+        }
+        wake
+    }
+
+    fn tick(&mut self) {
+        if self.cables.tick() {
+            let mut g = std::mem::take(&mut self.guard);
+            g.before_attach(&self.en, &|id| self.is_cable_id(id));
+            self.guard = g;
+        }
+        let now = Instant::now();
+        if self.rebuild_at.is_some_and(|t| now >= t) {
+            self.rebuild_at = None;
+            let full = std::mem::take(&mut self.full_restart);
+            let (ports, defaults) = (self.cables.ports(), self.default_override());
+            if !full && self.engine.update(&self.config, &ports, &defaults) {
+                info!("updated audio streams (unchanged ones kept running)");
+            } else {
+                info!("restarting all audio streams");
+                self.engine.stop();
+                self.engine = self.start_engine();
+                self.recording_after_restart();
+            }
+            // Give devices a moment to open before reporting status.
+            std::thread::sleep(Duration::from_millis(50));
+            let ev = self.state_event();
+            self.broadcast(&ev);
+            self.update_tray();
+        }
+        // While recording, the status (length, file sizes) once a second;
+        // once more when a recording ends by itself (disk full, ...).
+        let rec_active = self.recording.as_ref().is_some_and(|r| r.is_active());
+        if (rec_active && now >= self.last_rec_status + Duration::from_secs(1)) || (self.rec_reported_active && !rec_active) {
+            self.last_rec_status = now;
+            if self.rec_reported_active && !rec_active {
+                if let Some(m) = self.recording.as_ref().and_then(|r| r.status().message) {
+                    info!("recording ended: {m}");
+                }
+            }
+            self.rec_reported_active = rec_active;
+            let ev = Event::Status { status: self.status() };
+            self.broadcast(&ev);
+        }
+        if self.dirty_since.is_some_and(|t| now >= t + Duration::from_secs(1)) {
+            self.dirty_since = None;
+            if let Err(e) = self.store.save(&self.config) {
+                warn!("saving config failed: {e}");
+            }
+        }
+        // Meters: take once, merge into every subscriber's pending frame,
+        // send to those that are due.
+        if self.clients.values().any(|c| c.meter_interval.is_some())
+            && now.duration_since(self.last_meter_take) >= Duration::from_millis(15)
+        {
+            self.last_meter_take = now;
+            let frame = self.engine.meters();
+            for c in self.clients.values_mut() {
+                if let Some(iv) = c.meter_interval {
+                    merge_frame(&mut c.pending, &frame);
+                    if now >= c.last_meter + iv {
+                        c.last_meter = now;
+                        if let Some(p) = c.pending.take() {
+                            // Full queue = slow client: skip this frame.
+                            let _ = c.tx.try_send(Event::Meters(p));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn run(mut self, rx: Receiver<Ctl>) {
+        while !self.shutdown {
+            let timeout = self.next_wake().saturating_duration_since(Instant::now());
+            match rx.recv_timeout(timeout) {
+                Ok(Ctl::Connected { id, tx }) => {
+                    let _ = tx.try_send(Event::Hello {
+                        server: "tidepool-engine".into(),
+                        protocol: PROTOCOL_VERSION,
+                        version: env!("CARGO_PKG_VERSION").into(),
+                    });
+                    self.clients.insert(
+                        id,
+                        Client {
+                            name: String::new(),
+                            tx,
+                            meter_interval: None,
+                            last_meter: Instant::now(),
+                            pending: None,
+                            last_stats: None,
+                        },
+                    );
+                }
+                Ok(Ctl::Gone(id)) => {
+                    self.clients.remove(&id);
+                }
+                Ok(Ctl::Request { id, req }) => self.handle_request(id, req),
+                Ok(Ctl::Engine(EngineEvent::StreamFailed { name, error })) => {
+                    warn!("stream '{name}' failed: {error}");
+                    if self.retry_budget > 0 {
+                        self.retry_budget -= 1;
+                        self.rebuild_at.get_or_insert(Instant::now() + Duration::from_secs(2));
+                    }
+                    let ev = Event::Status { status: self.status() };
+                    self.broadcast(&ev);
+                    self.update_tray();
+                }
+                Ok(Ctl::Device(change)) => self.handle_device(change),
+                Ok(Ctl::Tray(action)) => self.handle_tray(action),
+                Ok(Ctl::Cable(ev)) => {
+                    self.cables.on_event(ev);
+                    let ev = Event::Status { status: self.status() };
+                    self.broadcast(&ev);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            self.tick();
+        }
+
+        // Tell windows this is deliberate so they close instead of
+        // restarting the engine, then give the writers a moment to flush.
+        self.broadcast(&Event::ShuttingDown);
+        if let Some(r) = self.recording.as_mut() {
+            if r.is_active() {
+                r.stop(Some("stopped: Tidepool was closed".into()));
+            }
+            r.join();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        self.engine.stop();
+        self.cables.shutdown();
+        if let Err(e) = self.store.save(&self.config) {
+            warn!("saving config failed: {e}");
+        }
+        drop(self.tray.take());
+    }
+}
+
+impl Server {
+    /// Change one app's device (permission already given).
+    fn apply_app_device(&mut self, pid: u32, flow: Flow, device_id: Option<&str>) {
+        match tidepool_engine::win::approuting::set_app_device(pid, flow, device_id) {
+            Ok(()) => {
+                info!("app {pid} now uses {}", device_id.map(|d| self.device_name(d)).unwrap_or_else(|| "the Windows default".into()));
+                if let Ok(s) = sessions::list(&self.en) {
+                    self.broadcast(&Event::Sessions { sessions: s });
+                }
+            }
+            Err(e) => {
+                warn!("changing app {pid}'s device failed: {e}");
+                self.broadcast(&Event::Error { message: format!("couldn't change the app's device: {e}") });
+            }
+        }
+    }
+}
+
+/// The user's Music folder, "Tidepool Recordings".
+fn default_recordings_folder() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Music, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Music, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(|s| PathBuf::from(s).join("Tidepool Recordings"))
+    }
+}

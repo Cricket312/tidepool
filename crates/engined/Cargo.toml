@@ -1,0 +1,34 @@
+[package]
+name = "tidepool-engined"
+description = "Tidepool background audio engine process (owns audio; serves the local API)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tidepool-engine"
+path = "src/main.rs"
+
+[dependencies]
+tidepool-engine = { path = "../engine" }
+tidepool-proto = { path = "../proto" }
+tidepool-usbip = { path = "../usbip" }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_UI_Shell",
+    "Win32_System_Com",
+    "Win32_UI_WindowsAndMessaging",
+] }

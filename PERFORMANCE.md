@@ -1,0 +1,170 @@
+# Performance
+
+All figures were measured on 2026-11-26 on the development machine (Ryzen 7 7800X3D, 16 logical cores, base 4.2 GHz; RX 7800 XT; 32 GB; Windows 11 Home 26200), using a **release** build.
+
+Method (`tools/measure.ps1`, 15–20 s windows):
+- **CPU:** read from per-process CPU **cycle** counters (`QueryProcessCycleTime`). Windows' tick-based CPU time is also shown, but it's unreliable for threads that wake every 5 ms and run for microseconds. Converting cycles at the base clock slightly overstates time at boost clocks.
+- **RAM:** working set and private bytes.
+- **GPU:** Windows "GPU Engine" 3D utilisation counters for the process.
+- **DSP time:** measured inside the engine around each mixer call (`tidepool-engine --stats`).
+
+Workload for these numbers:
+- Scarlett Solo mic captured at a 7 ms period.
+- A test-tone strip through EQ and compressor into bus A2.
+- Main output on the headphones at a 5 ms period.
+- 2 strips, 2 buses, 1 capture and 1 render stream.
+
+| Scenario | Engine CPU | Engine RAM | Window CPU | Window RAM | GPU |
+|---|---|---|---|---|---|
+| Engine only (window closed) | 0.025% of total (0.40% of one core) | 11.7 MB WS / 2.6 MB private | n/a | n/a | 0% |
+| Window open, mixer page, 30 Hz meters, software renderer | 0.03% total | 11.9 MB | 0.16–0.24% total (2.6–3.8% of one core) | 25.8 MB WS / 8.4 MB private | 0% |
+| Window minimised | 0.026% total | 11.9 MB | 0.001% total | 25.8 MB | 0% |
+| Window open, **OpenGL** renderer (femtovg), for comparison | 0.03% total | 11.9 MB | 0.27% total | **231.8 MB WS / 386 MB private** | 0.41% |
+
+DSP: **12 µs average per 5 ms block (0.25% of the real-time budget on one core)**, 92 µs worst case over the window. Zero input underruns, zero output glitches.
+
+## Against the targets
+
+| Target | Result |
+|---|---|
+| Background engine RAM 20–50 MB | **11.7 MB** ✅ |
+| Compact interface + engine 35–70 MB | **~38 MB** (window 25.8 + engine 11.9) ✅ |
+| Idle CPU < 0.5% | Engine 0.025% while actively processing ✅ |
+| Basic mixing CPU < 2% | 0.03% engine + ~0.2% window ✅ |
+| Added routing latency < 5–10 ms | Physical paths: mic → headphones ≥ 30 ms one way (Standard), ≥ 25 ms (Low). Through virtual cables: +21 ms for game audio, +54 ms for mic to Discord. ❌ Not met through cables (DRIVER.md explains why) |
+| Minimal GPU use | 0% with the software renderer ✅ |
+| No rendering when minimised | ✅ Meters unsubscribed; CPU ≈ 0 |
+
+## One-way latency per route (2026-11-26)
+
+Measured silently on the user's actual setup: **Headphones (High Definition Audio Device, onboard, 48 kHz)** for playback and the **Scarlett Solo 4th Gen microphone** for recording. The Scarlett's speaker output and its rate are untouched. Tool: `tidepool-engine --measure-routes --uac2`; two runs agreed within 0.5 ms.
+
+Methods:
+- **Playback**: write silence exactly like the engine, then ask Windows (`IAudioClock::GetPosition` + QPC) when each written frame reaches the device's presentation point. This includes WASAPI's queue, the audio engine and the driver-reported delay, but not DAC filter delay (typically < 1 ms).
+- **Recording**: the packet's driver timestamp, cross-checked against the device position clock. **The Scarlett's driver timestamps the end of each packet, not its start (both methods read −3.4 ms), so the microphone figure is a lower bound: half a packet.** An exact figure needs a loopback through the Scarlett's own output (needs the user's OK and its speaker side at 48 kHz). That's optional and not done.
+- **Cables**: a helper thread plays clicks into a probe cable like a game would (default 10 ms shared stream) and times their arrival at each Tidepool tap. For the recording side, the probe sends −60 dBFS clicks and a helper records the cable like Discord would.
+- **Bridges**: average wait = half a producer packet + one consumer block + 2 ms, from the measured stream periods.
+
+| Segment | One way, median |
+|---|---|
+| Headphones, Tidepool engine stream (5 ms period), **Standard** queue | 16.0 ms |
+| Headphones, **Low** output queue (1 period + 1–2 ms) | 11.0 ms |
+| Headphones, typical app stream (10 ms period, what a game uses) | 27.0 ms |
+| Microphone, engine stream (7 ms period) | ≥ 3.5 ms (lower bound, see above) |
+| App → Tidepool via **endpoint loopback** (default) | **20.0 ms** (UAC1 and UAC2) |
+| App → Tidepool via USB/IP playback | 33.7 ms (UAC1), 43.5 ms (UAC2) |
+| App → Tidepool via process loopback | 55 ms |
+| Tidepool → app via USB/IP recording | 39–40 ms (UAC1 and UAC2) |
+| usbip-win2 `--receive-mode low-latency` vs default | no measurable difference |
+
+| Route | Total one way (Standard / Low) | Compared with | Added |
+|---|---|---|---|
+| **Microphone monitoring** (Scarlett → Tidepool → headphones, all WASAPI) | ≥ 30.0 / ≥ 25.0 ms | n/a | n/a |
+| **Game audio** (game → cable → Tidepool → headphones) | 47.8 / 42.8 ms | game straight to headphones: 27.0 ms | +20.8 / +15.8 ms |
+| **Discord incoming voices** (Discord → cable → Tidepool → headphones) | same path as game audio: 47.8 / 42.8 ms | Discord straight to headphones: 27.0 ms | +20.8 / +15.8 ms |
+| **Microphone to Discord** (Scarlett → Tidepool → cable → Discord) | 59.6 ms | Discord reading the Scarlett directly: ≥ 5 ms | +54.6 ms |
+| **App to app through Tidepool** (game cable → mixer → chat cable), measured end to end | **63 ms** | PoC raw cable loop: 67–74 ms | n/a |
+
+Not included: each app's own processing (Discord's voice pipeline and network jitter buffer, a game's own audio buffering beyond its WASAPI stream).
+
+Ways to cut further, all on the roadmap:
+- Low output queue: now the default (0 glitches in the 30-minute run, including full-CPU stress).
+- WASAPI exclusive mode on the headphones (likely −8 to −10 ms; other apps then can't use the device directly).
+- ASIO on the Scarlett for the microphone side.
+- A signed WaveRT driver (Plan B) to remove the ~20 / ~39 ms cable costs.
+
+Per-route **latency compensation** is in place (0–500 ms per strip → bus) to line up sources that arrive by different paths. Measured: setting 100 ms added 100.0 ms (63.1 → 163.2 ms).
+
+## Findings
+- **OpenGL driver memory dominates GPU-rendered windows.** The femtovg/OpenGL renderer cost ~230 MB on this AMD system, almost all of it driver heaps. Slint's software renderer looks the same in screenshots, repaints only changed regions, used less CPU, and needs no GPU at all. It is now the default.
+- **The CPU counters disagree.** Tick-based process CPU under- and over-reports bursty audio threads by up to 10×. Use cycle counters.
+- **Engine threads** sit at about 9 with no clients connected: control, IPC accept, event forwarder, clock, one per capture stream, one per secondary output, plus Windows' COM/audio worker threads.
+
+Not yet measured: 60 FPS interaction smoothness (no frame counter yet), large mixers (50+ strips), 4K windows, gaming impact (acceptance test 27).
+
+## Virtual cables: cost (2026-11-26)
+
+| Measure | Result |
+|---|---|
+| Engine with 2 cables attached and streaming, loopback tap + keep-alive, Scarlett mic capture, headphones clock | **0.20% of total CPU (3.1% of one core), 17.7 MB working set / 5.3 MB private**, 16 threads |
+| Same engine without cables (Phase 1) | 0.025% / 11.7 MB |
+| Pacer timing (1 ms packets) | worst 2–3 ms late per 5 s window; 1000 packets/s per streaming side |
+| Proof-of-concept server alone, both directions | 0.093% of total (1.5% of one core) / 5.6 MB |
+| PoC raw cable round trip (no mixer, no tap) | 67–74 ms UAC1, 78–85 ms UAC2 |
+| Sample-rate conversion per cable stream, only when the engine is not at 48 kHz (2026-11-28) | 0.21–0.25 % of one core, +0.67 ms (unit benchmark: 60 s of stereo audio in 127–148 ms) |
+
+## Mixer capacity and the Routing page (2026-11-28)
+
+| Measure | Result |
+|---|---|
+| DSP, 32 strips × 16 buses, every effect on (gate, EQ, compressor per strip; EQ and limiter per bus), 4 routes per strip, 8 submixes | 4.3 % of one core |
+| DSP, 128 strips × 64 buses (the maximum), same | 17.4 % of one core |
+| Routing page rebuild, 48 × 24 mix (77 nodes, 199 cables, 1,728 cells) | 20.7–24 ms, only while the page is open and only when the config or device list changes |
+| Window idle with the patchbay open | 0.31 % of one core at the user's mix, 16 × 8 and 48 × 24 (26–31 MB) |
+| Window idle with the matrix open | 0.16 % of one core at 16 × 8 and 48 × 24 (29–40 MB) |
+| Scrolling the patchbay (10 wheel steps a second) | 16 × 8: 10 % of one core; 48 × 24: 40 % (96 % before each cable was drawn in its own box) |
+| Scrolling the matrix (same) | 48 × 24: 2.7 % of one core |
+
+Most of the cable cost is the per-millisecond packet pacing (one thread per attached cable, plus a writer) and the loopback tap with its keep-alive stream. Candidates for reducing it: a high-resolution waitable timer instead of the condition-variable pacer, and coalesced socket writes.
+
+## Effect chains (2026-11-29)
+
+| Measure | Result |
+|---|---|
+| Chain against the same processors called directly: 128 × (gate, EQ, compressor), 2 s of audio | 258–269 ms vs 260–262 ms: no measurable overhead |
+| Full mixer benchmark (every effect on), after the change | 32 × 16: 5.0–5.2 % of one core (was 4.3 %); 128 × 64: 20.7–21.0 % (was 17.4 %). The chain A/B above shows no overhead from the chain itself, and an unchanged small benchmark (sinc resampler) matched the previous day, so the difference isn't explained yet. This benchmark's larger working set makes it more sensitive to other activity on the PC; to recheck on a quiet machine |
+
+## Built-in effects (2026-11-29)
+
+Cost of one effect at its default settings, on one stereo strip at 48 kHz, through the real chain (2 s of noise, a loud sine burst, silence and quiet noise; release build; `every_effect_type_is_stable_and_cheap` in `crates/engine/src/fx.rs`):
+
+| Effect | % of one core |
+|---|---|
+| Parametric EQ (defaults: no bands active, skipped) | 0.000 |
+| Graphic EQ (defaults: flat, skipped) | 0.001 |
+| Phase / alignment | 0.001 |
+| Stereo width | 0.003 |
+| Filter | 0.013 |
+| Noise gate | 0.013 |
+| Auto gain | 0.017 |
+| Delay | 0.021 |
+| De-esser | 0.036 |
+| Loudness normaliser | 0.044 |
+| Limiter | 0.051 |
+| Pitch shift | 0.058 |
+| Exciter | 0.069 |
+| Expander | 0.077 |
+| Compressor | 0.078 |
+| Bass enhancer | 0.078 |
+| Reverb | 0.154 |
+| Multi-band compressor | 0.332 |
+
+Single runs while the PC was busy with other work, so treat them as upper bounds. Even the most expensive effect is about a third of a percent of one core. A strip with a gate, EQ, compressor, de-esser, limiter and reverb stays under 0.5 %. The multi-band compressor costs most: it runs three compressors and six 4th-order Linkwitz-Riley filters (two of them make the all-pass that keeps the bands in phase). With an active band set, a graphic EQ costs about as much as a parametric EQ with the same number of bands (one biquad each).
+
+## Sidechain keys and ducking (2026-11-29)
+
+| Measure | Result |
+|---|---|
+| Ducking with a key, 48 kHz (`keyed_effects_follow_their_key`) | 0.015 % of one core, including reading the key |
+| Compressor with a key | 0.13 % of one core (0.08 % without a key; the extra is mostly the per-sample gain computation on a key that is always over the threshold) |
+| Ducking without a key | 0.000 %: once its gain is back at unity it skips the block |
+| Key tap per key source | One copy of the block into a ring (2048 frames, 16 KB); strips and buses that aren't keys have no tap |
+
+## Noise suppression (2026-11-29)
+
+| Measure | Result |
+|---|---|
+| Voice (RNNoise), 48 kHz, 10 ms blocks | 0.42 % of one core (one network for both channels: it works on the mono mix) |
+| Steady noise, 48 kHz | 0.09 % of one core (four 512-point FFTs per 5.3 ms hop) |
+| Through the chain at defaults (Voice) | 0.39 % of one core |
+| Added delay, Voice | 10 ms frame + buffering: 15 ms at a 5 ms engine period, 10 ms at 10 ms, at most 20 ms |
+| Added delay, Steady | About 10 ms (5.3 ms of frame overlap + buffering, at most 10.6 ms) |
+| Memory (estimated from its buffers, not measured) | About 130 KB per effect: both modes are allocated up front, so switching never allocates. RNNoise's state about 40 KB, the spectral suppressor about 25 KB, the two re-framing rings about 60 KB. The network weights stay in the program image (not copied) |
+
+## Recording (2026-11-30)
+
+| Measure | Result |
+|---|---|
+| Audio thread | One copy of each track's block into its ring per block (a strip's or bus's 2 × block samples); nothing when not recording |
+| Memory | 3 s ring per track: 1.15 MB per track at 48 kHz, 2.3 MB at 96 kHz; plus a 256 KB write buffer per file |
+| Disk | 24-bit stereo at 48 kHz: 288 KB/s per track (1 GB per hour); 32-bit float: 384 KB/s |

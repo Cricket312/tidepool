@@ -1,0 +1,8 @@
+# Build output
+/target
+# The developer's own data: mix config, logs, recordings, downloads
+/.devdata
+/.devdata*
+/.downloads
+*.log
+*.tmp

@@ -1,0 +1,335 @@
+# Testing
+
+## Automated
+
+`cargo test --workspace`: 162 tests (and one documentation example), all passing as of 2026-11-30, plus two real-time engine tests that are skipped by default (`cargo test --release -p tidepool-engine -- --ignored`; see Phase 2, step 5 and Phase 3 multichannel cables).
+
+| Crate | Tests | Covers |
+|---|---|---|
+| dsp | 51 | Built-in effects, ducking, sidechain compression and noise suppression (Phase 5, below). Biquad responses (peak, shelves, Butterworth LPF −3 dB), measured gain of a processed sine vs the analytic response, stability with extreme parameters, EQ band summing and bypass, compressor static curve and level, gate open/close, limiter ceiling, meters (sine RMS = peak/√2, clip), smoother ramps, resampler delay and ratio, drift controller closed loop at ±60–100 ppm with bad starting fill. **Sinc resampler**: 48→44.1 kHz and 48→96 kHz within −70 dB of the ideal output, 23 kHz removed (below −60 dB) when going to 44.1 kHz, DC exact, CPU cost |
+| proto | 30 (+1) | Effect chains, every effect type's parameters, sidechain keys, presets (Phase 5, below); recorder settings and file names (Phase 6). Reducer determinism, clamping, route cleanup when a bus is removed, bus reordering, JSON round trips, stable wire format, line framing. Cables: add/remove/rename rules and fallback of strips and buses that used a removed cable. Route delay clamped and needing a route. Older configs loading with safe defaults (keep-defaults on, permission not given). Capacity: 64 buses and 128 strips at most, trimmed on load. Routing graph: bus-send and cable feedback loops refused, mix-minus membership, bus processing order. Cable formats: UAC1 stays 48 kHz stereo, UAC2 formats validated, format change gives a new USB serial, channel picks fall back when a cable shrinks, old configs load as 48 kHz stereo |
+| rnnoise | 2 | Output bit-identical to `nnnoiseless` on the same input (voice probability too); the state can move to the audio thread |
+| engine | 48 (+2) | Effect chains, every effect type stable at 44.1/48/96 kHz, sidechain keys and ducking in the mixer (Phase 5, below); recording (Phase 6). Clock bridge: 120 s simulated at 50 ppm (no underruns or overruns); dead producer gives silence; **varying consumer blocks with 10 ms producer packets give no underruns** (regression test, stability run 1); **a producer with 30 ms delivery gaps settles after 7 underruns, then none** (adaptive margin, stability run 2); **rate-converting bridges** (48 kHz cable into a 44.1 kHz engine at +40 ppm, a 96 kHz engine into a 48 kHz cable at −30 ppm: no underruns or overruns, 120 s each). Meter atomics. Mixer: unrouted strips are silent but metered, fader level, monotonic click-free mute ramp, solo, bus limiter, **route delay shifts one route by exactly 480 frames and leaves the others alone**, submixes, pre-fader sends, channel modes, mix-minus, bus mono and delay. Mixer swap (partial rebuilds). Cable port: strips take their channels from an 8-channel cable, buses fill their own pairs, unfed channels silent. Delay lines: exact delay, pass-through, click-free delay change. Channel mapping. Low-latency period choice. Mixer capacity: 32 × 16 and 128 × 64 with every effect on, in real time. (+2, real time: the whole engine with two cables at 44.1, 48 and 96 kHz; multichannel cables at their own rates) |
+| ui | 13 | Parameter scale round trips, meter scale, sidechain key choices, effect notes, preset menus and import, the Record page. Routing page: cell states (route with level and badges, mix-minus auto and excluded, loop refusals with the reducer's reason), short level text, patchbay layout (submix columns, outputs on the right, every cable left to right), cable hit-testing, drop targets, a 48 × 24 mix built in 21 ms. Patchbay boxes moved by hand keep their place and their cables follow; each cable's drawing box holds its whole curve; patchbay positions survive a preferences round trip (junk values clamped or dropped) |
+| usbip | 18 | USB/IP wire format (device records, CMD_SUBMIT/RET_SUBMIT/RET_UNLINK layouts, size limits), UAC1 descriptors (consistent lengths, 174-byte config), control requests (descriptors, stall on device qualifier, SET_INTERFACE), bit-exact 24-bit PCM, localhost-only bind, live server: device list, import, ep0, stall, 10 ms paced OUT URB, bit-exact loopback, unlink returns -ECONNRESET. **UAC2 formats**: every rate × channel count fits one packet of at most 1024 bytes with consistent descriptors (channel count, speaker layout, packet size, interval); clock reports the cable rate; live server: 7.1 at 96 kHz in 125 µs packets, bit-exact over 8 channels; 44.1 kHz sends exactly 4410 frames per 100 ms (44 or 45 per packet) |
+
+## Live checks on the dev machine (2026-11-26)
+
+| Check | Result |
+|---|---|
+| Device enumeration | 2 outputs, 2 inputs, correct formats and defaults |
+| Streams open at low latency | Headphones 240 frames / 5.0 ms; Scarlett mic 336 frames / 7.0 ms |
+| Mic capture | Packets arrive (no silent flags), but both mics delivered digital zero. Windows mic privacy is allowed, so the likely cause is no signal (mic unplugged or gain at zero; Index headset off). **Retest with the user speaking: `tidepool-engine --probe-input`** |
+| Test tone −20 dB → A2 | A2 meter −20.0 dB; A1 (not routed) silent |
+| Fader −6 | −26.0 ✔ |
+| Route level −3 | −29.0 ✔ |
+| EQ +6 dB peak at 1 kHz | −23.0 ✔ |
+| Compressor −30 dB, 4:1 | −34.2 (static curve gives −35; the difference is detector ballistics) ✔ |
+| Mute / bus fader −10 | silent / −44.2 ✔ |
+| Kill the window process | Engine kept running: 0 glitches, 0 underruns |
+| Engine shutdown while the window is open | Window's watchdog relaunched the engine with the saved config |
+| Window minimised | Meter stream stops; window CPU ≈ 0 |
+| Config persistence | Saved on change and on shutdown; reloaded on restart |
+| Version skew (old window, new engine) | Found a bug: an unreadable message caused a reconnect loop. **Fixed**: unreadable messages are skipped; protocol mismatch shows in the status bar |
+| Rename, recolour, move strip to front, rename bus (via API) | Window updated; meters stayed with their strip after the reorder (matched by id) |
+| Channel menu | Renders correctly (screenshot with `--dev-menu`): colour swatches, Rename, Move left/right with edges greyed out, two-step Remove |
+| Tray icon | Created without errors. A click posted to the tray window opened the mixer when it was closed, and raised it (no second window) when it was open |
+| Deliberate shutdown with the window open | Engine sent `shutting_down`; the engine and window both exited, with no restart |
+| Release engine CLI | Output still reaches the terminal with the Windows subsystem (attaches to the parent console) |
+| Not exercised | Tray menu clicks (they need real mouse input); start-with-Windows (would change the registry); latency measurement (plays sound) |
+
+## Acceptance tests (spec §24): current status
+Passing so far: #10 (audio continues with the UI closed), #17 (engine restart keeps settings), #18 (low-resource background operation), #19 (CPU, RAM, GPU and one-way latency of every route measured), #22 (rendering can't interfere: separate process), #23 (closing the UI frees its resources), #25 (UI crash doesn't interrupt audio).
+Partial: #2 (mic gate/EQ/compressor implemented and verified with a test tone; not yet with a live voice), #12 (recovery logic implemented; not tested by unplugging), #1 and #4-style per-app processing (works by giving the app its own cable; needs testing with the user's real apps: Aqua Glass, Discord, games).
+Everything else depends on later phases.
+
+## Hybrid virtual devices in the engine (2026-11-26)
+
+All silent: cables reach no speakers, and nothing was routed to the headphones.
+
+| Check | Result |
+|---|---|
+| Add two cables ("Tidepool Game", "Tidepool Chat") through the API | Both attached in ~20 ms; endpoints found by name; status shows both sides |
+| Windows switches defaults on first attach | Yes: both defaults went to "Tidepool Chat" |
+| Tidepool's A1 (follows the Windows default) | **Stayed on Headphones**: loop protection works |
+| Permission flow | Engine asked (banner in the window it opened). **The user clicked Allow**, and all four defaults (normal + communications, both directions) were restored to Headphones / Scarlett microphone |
+| Reattach the same cables after an engine restart | Windows did **not** switch defaults again (no DefaultChanged events) |
+| Audio page | Cable list, model/tap choices, keep-defaults switch and permission choice render correctly (screenshot) |
+| Signal path: tone → Game cable → loopback tap → strip → bus A2 → Chat cable → recorder | −60 dBFS sine arrived at −63.4 dBFS RMS (theory −63.0), **0 ms of dropouts, 0 discontinuities in 22 s** |
+| App → Tidepool → app latency (game cable → mixer → chat cable) | 63.1 ms (6/6 clicks, ±1.5 ms) |
+| Route delay 100 ms on that route | 163.2 ms: **+100.0 ms** |
+| Engine cost with both cables streaming | 0.20% total CPU, 17.7 MB WS / 5.3 MB private, 16 threads |
+| Pacer timing | ≤ 3 ms late per 5 s window, 1000 packets/s per streaming side |
+
+### Stability run 1 (30 min planned, stopped at 6 min): found a priority bug
+Low output mode, both cables streaming through the mixer, Scarlett capturing.
+- First 3½ minutes: 17 ms of dropouts, all in the first minute (5 bridge underruns from the varying block sizes of the Low output queue; fixed, regression test added), then clean. Output glitches: 0.
+- At 3½–4½ minutes I was compiling (all 16 cores busy). The pacer was up to **27 ms late**, the recorder lost **1.4 s** of audio with 4 discontinuities, and the bridges logged 107 more underruns.
+- **Cause:** the USB/IP reader, pacer and writer threads ran at normal priority, while the engine's own audio threads use MMCSS "Pro Audio". **Fixed:** all three now register with MMCSS Pro Audio (high). The test helpers do too, like well-behaved audio apps.
+
+### Stability run 2 (stopped at 4 min): found an under-sized bridge
+Same setup, with the MMCSS fix.
+- Pacer lateness ≤ 3 ms throughout, headphone output glitches 0.
+- But about **one bridge underrun per minute even with no load**: 12, 4 and 7 ms dropouts at 50, 80 and 150 s.
+- The headphones were clean, which pointed at a bridge whose producer is irregular. The loopback tap's 10 ms packets follow the cable's USB timing and can bunch up, so one packet + one block + 2 ms isn't always enough.
+- **Fixed:**
+  - Bridges remember the largest packet and block across re-primes.
+  - An **adaptive jitter margin** adds 2 ms of cushion per underrun (up to +20 ms), so each bridge settles at the smallest cushion its source needs. Unit test: a producer with 30 ms gaps settles after 7 underruns, with none after.
+  - Each stream's underruns, overruns and current cushion (`bridge_ms`) are now in the engine status.
+
+### Stability run 3: 30 minutes, completed (2026-11-27, 00:03–00:34)
+Setup:
+- Low output queue; both cables streaming through the mixer (−60 dBFS tone: test app → Game cable → loopback tap → strip → A2 → Chat cable → test recorder).
+- Scarlett mic capturing; headphones as the clock.
+- Every bridge and pacer counter logged each minute.
+- Two stress phases with all 16 cores busy at normal priority. The planned one ran at minute 12. An unplanned one at minute 4 came from a leftover script of run 2 that had survived being stopped.
+
+| | Result |
+|---|---|
+| **Normal operation (27½ of 30 minutes)** | **0 ms of dropouts, 0 discontinuities, 0 underruns on every bridge** |
+| Headphone output (Low queue), whole run including stress | **0 glitches** |
+| Microphone bridge, cable-recording bridge (Tidepool → apps), whole run including stress | **0 underruns** |
+| USB/IP pacer, whole run including stress | ≤ 4 ms late (MMCSS fix holds) |
+| Memory | flat: 18.4 MB working set, 5.1 MB private, 16 threads, from minute 1 to minute 30 |
+| Engine CPU | 0.1–0.5% of total |
+| Under full-CPU stress | **Playback into the cable fails inside Windows:** 1.3 s of dropouts in the first stress and 26.3 s in the second. Windows stopped delivering the Game cable's playback data (27,000 packets missing against the other direction), the loopback-tap bridge underran 315 times (adaptive cushion 17 → 37 ms, capped), and the test recorder saw 766 Windows-flagged discontinuities |
+| Recovery | Automatic and immediate when the load ended: both directions back at exactly 1000 packets/s, 0 dropouts, no restart |
+
+Interpretation: Tidepool's own threads met their deadlines throughout, even under full load. Saturating every core at normal priority stalls the virtual USB path inside Windows (usbip-win2 + usbaudio), which isn't real-time scheduled the way a hardware USB controller is. Physical devices are unaffected. Comparison of mitigations below.
+
+## Virtual-device transport (2026-11-26)
+
+| Check | Result |
+|---|---|
+| Transport self-test, 25 s, 1-packet URBs ×3 | 997 packets/s each way, median 4.55 ms, 0 mismatches in 1,196,447 frames |
+| Multi-packet URBs (4×2, 10×3) | Bit-exact after switching to per-packet pacing (the first version failed: about 2,500–4,000 mismatches per 5 s) |
+| Real Windows driver path | Done (below) |
+| Latency on the Scarlett's speaker output | Not needed: the user listens on the onboard headphones, which were measured instead (PERFORMANCE.md). The Scarlett's output stays at 44.1 kHz, so it rejects 48 kHz shared streams (0x88890008); that's explained in TROUBLESHOOTING.md |
+| usbip-win2 with Secure Boot + HVCI | Drivers load; virtual controller OK |
+| Attach Tidepool cable over 127.0.0.1 | Speakers/Microphone (Tidepool Virtual Cable 1) endpoints appear, 2 ch 48 kHz; no admin needed |
+| Round-trip latency through cable (silent test) | 143 ms → **67–74 ms** after fixing a loopback backlog bug; consistent ±2 ms; 6/6 clicks every run |
+| Two cables, cross-talk | 0/6 clicks leaked either way; −140 dB |
+| Server cost while streaming both ways | 0.093% of total CPU, 5.6 MB RAM |
+| Default devices | Windows switches defaults to a newly attached cable; detaching restores them. In the engine, the guard restores them right away once the user allows it (above) |
+| UAC2 cable (`--uac2`) | Binds to usbaudio2.sys on first attach; only the MS OS string descriptor stalled; 6/6 clicks; 78–85 ms round trip |
+| Engine periods on the cable endpoint | default = min = max = 480 frames (10 ms); headphones: min 128 |
+
+### Transport comparison under stress (2026-11-27)
+Three silent 5½-minute runs, identical except for the cable settings: 1 minute normal, then 16 busy loops on all cores for exactly 90 s, then recovery. Same signal path as the stability runs.
+
+| usbip-win2 receive mode | Tidepool hears the cable via | Dropouts (all in the stress window) | Windows-flagged discontinuities | Tap-bridge underruns | Playback packets during stress |
+|---|---|---|---|---|---|
+| zero-copy (usbip-win2 default) | loopback tap | 4,710 ms | 331 | 128 | ~970/s (deficit) |
+| zero-copy | USB stream | 2,901 ms | 141 | 82 | ~980/s |
+| **low-latency** | loopback tap | **9 ms** | **0** | 2 | **~1,010/s (none missing)** |
+
+All three: 0 ms of dropouts outside the stress window, 0 output glitches, mic and cable-recording bridges 0 underruns, pacer ≤ 3 ms late. The cushion shrank back after the stress as designed (tap: 37 → 34 ms in 3 min for zero-copy, 19 → 17 ms for low-latency).
+
+**Result:** usbip-win2's low-latency receive mode makes the virtual USB path robust under full CPU load, at no latency cost (DRIVER.md). It's now Tidepool's default (`virtual_devices.usbip_receive`, API `set_usbip_receive`), together with the loopback tap.
+
+## With the user's real apps (2026-11-27)
+Final configuration: Low output queue, low-latency receive mode, loopback taps. Routing: Game cable → Game strip → A1 (headphones); Microphone → B1 Chat → Chat cable.
+
+| Check | Result |
+|---|---|
+| Microphone end to end (the user speaking) | ✅ Speech peaks −17 to −22 dBFS on the Microphone strip, identical on B1 Chat; A1 silent (mic not routed to the headphones). Between phrases the input is exact digital silence (−140 dB), not a noise floor, which suggests a gate upstream (driver or Windows enhancement) |
+| Firefox → Speakers (Tidepool Game) (set in Windows' volume mixer) | ✅ Plays on the headphones through Tidepool (Game strip −10 to −17 dB → A1). 0 output glitches; 1–2 tap-bridge underruns at stream start |
+| Discord input = Microphone (Tidepool Chat) | ✅ The user confirmed it works; the Chat cable's recording side streams with 0 underruns |
+| Sleep / wake with both apps running | ✅ Streams stopped when the PC slept. On wake, the engine rebuilt by itself within 2 s. Both cables stayed attached (the localhost connection survived), every bridge was at 0 underruns after wake, and Firefox and Discord resumed without anyone touching them. Windows defaults unchanged |
+| Found: a bus feeding a cable nobody records counted "overruns" (34,000 while Discord wasn't using it) | Harmless, but misleading. **Fixed**: a full ring counts as an overrun only while its consumer is pulling |
+
+## Phase 2, step 1: routing graph (2026-11-27)
+Unit tests: proto (submix ordering and loop refusal, feedback through a cable refused, including via a submix; mix-minus inclusion/exclusion and cleanup; route options and bus settings; cable rename gives a new USB serial) and engine (submix at send level, pre-fader send ignores the fader but not mute, all five channel modes, mix-minus bus, bus mono + output delay with the meter before the delay).
+
+Live, in the running engine, silent (a temporary test-tone strip and two device-less buses, removed afterwards):
+
+| Check | Result |
+|---|---|
+| Submix: tone → Test Sub → Test Main at −6 dB | Test Sub −20.0 dB, Test Main **−26.0 dB** |
+| Pre-fader route with the strip fader off | Still −20.0 dB on the bus |
+| Mix-minus bus excluding mic, game and music | Exactly the tone, −20.0 dB |
+| Route a cable strip to a bus playing into the same cable | **Refused**: "feedback loop: "music/browser" hears Aquaglass/Browser, and its audio reaches "Test Main", which plays into Aquaglass/Browser" |
+| Bus A → B → A | **Refused**: "these bus sends would form a loop" |
+| Inspector → Routing (strip and bus) | Renders correctly (screenshots): Pre/Post, channel mode, level and delay per route; send-to-bus list, mix-minus switch with per-strip chips, sync delay, mono |
+
+Found while doing it: a cable the user had renamed kept its old name in Windows, so Tidepool couldn't match its endpoints by name and fell back to the slower USB tap. **Fixed:**
+- Cables are now matched by USB serial number, read through the endpoint's USB function and its parent device.
+- Renaming a cable gives it a new serial, so Windows shows the new name. Apps then pick the renamed cable once.
+
+Verified: the user's "Aquaglass/Browser" cable reappeared under that name. Windows briefly made it the default, and the guard restored the defaults within milliseconds, without asking again, because permission had been granted.
+
+## Phase 2, steps 2–3: per-app strips and app devices (2026-11-27)
+Per-app strip, live and silent. The stand-in "app" is a copy of Tidepool's program named `tp-probe-app.exe`, playing a −40 dBFS tone into the Chat cable's playback side, which nothing taps:
+
+| Step | Result |
+|---|---|
+| Strip on app `tp-probe-app`, app not running | "App tp-probe-app (not running)", silent |
+| App starts | Picked up automatically (pid shown), strip level **−40.0 dB** |
+| App exits | Back to "not running", silent |
+| App starts again (new pid) | Picked up again, −40.0 dB |
+| App strip for `tidepool-engine` | **Refused**: "Tidepool can't capture itself (that would loop its output back in)" |
+
+App devices ("Plays to" on the Apps page):
+- The Apps page lists each app's current device; screenshot verified.
+- Tidepool's own streams are hidden from the list.
+- Changing an app's device goes through `IAudioPolicyConfigFactory` (the interface Windows' App volume and device preferences page uses), and only after the user allows it in a new, separate permission prompt.
+- **Verified by the user with Firefox**: they allowed the permission prompt, and Firefox moved to Speakers (Aquaglass/Browser) without restarting (engine log: "app 3392 now uses Speakers (Aquaglass/Browser)").
+
+## Phase 2, step 4: partial rebuilds (2026-11-27)
+- Unit test: a mixer swap moves a running input into the rebuilt mixer and keeps it flowing, while the new mixer's routing (an added strip, a new route) takes over immediately (0.25 + 0.125 = 0.375). The old mixer comes back to the control side to be freed.
+- Live: a −60 dBFS tone strip fed a temporary bus playing into the Game cable's recording side, and a recorder listened for 52 s while a strip was added and removed and a bus was added and removed. Result: **0 ms of dropouts, 0 discontinuities**. The engine log shows four "updated audio streams (unchanged ones kept running)" and no full restart.
+- The user's streams during the test: 0 output glitches, mic bridge 0 underruns.
+
+## Phase 2, step 5: sample-rate conversion (2026-11-28)
+Virtual cables are 48 kHz devices. Before this step the engine had to run at 48 kHz to use them; now cable strips and buses work at any engine rate, converted by Tidepool's own resampler in the clock bridge (64-tap windowed sinc, Kaiser window).
+
+| Check | Result |
+|---|---|
+| Resampler accuracy (unit tests) | 48→44.1 kHz and 48→96 kHz: error below −70 dB against the ideal signal. 23 kHz going to 44.1 kHz (has no place there): removed to below −60 dB. DC passes exactly |
+| Rate-converting bridges (simulated clocks, 120 s each) | 48 kHz USB cable packets into a 44.1 kHz engine at +40 ppm: 0 underruns, 0 overruns, residual −71.9 dB. 96 kHz engine into a 48 kHz cable at −30 ppm: 0 / 0, residual −81.3 dB |
+| Whole engine, real time (silent: two cable ports driven in-process, no Windows device opened) | 1 kHz played into cable "Game" → strip → bus → cable "Chat", 8 s per rate. 44.1, 48 and 96 kHz all: both streams OK, **0 underruns**, full level out, every 5 ms window clean (worst −62 to −67 dB, median −74 to −78 dB), pitch within 41–82 ppm (under 0.15 cents). 48 kHz (no conversion) measures the same, so conversion adds no audible error. Run twice, same result |
+| CPU cost | 0.21–0.25 % of one core per converted stereo stream (60 s of audio in 127–148 ms) |
+| Latency added | 32 input frames (0.67 ms at 48 kHz), only on bridges whose two rates differ; same-rate bridges keep the cubic interpolator |
+| User's setup after the change | Restarted at 48 kHz: microphone, both cable taps, headphones (clock) and the Chat cable all OK; default devices unchanged |
+
+The endpoint-loopback tap of a cable now opens at the cable's own 48 kHz (no Windows resampling) whatever the engine rate. Not yet tried on the real cables at 44.1 or 96 kHz: that means restarting the user's audio at another rate, so it waits for their OK.
+
+## Phase 3: multichannel and high-rate cables (2026-11-28)
+UAC2 cables now take 2, 4, 6 or 8 channels at 44.1–192 kHz. UAC1 stays 48 kHz stereo.
+
+| Check | Result |
+|---|---|
+| Packet sizes | Every UAC2 format fits one packet of at most 1024 bytes. Stereo up to 96 kHz and 4 channels at 44.1 or 48 kHz keep 1 ms packets (as measured before); the others (6 or 8 channels, 4 channels above 48 kHz, stereo above 96 kHz) use 125 µs packets (bInterval 1), like real high-speed interfaces |
+| USB/IP server, live over TCP (no Windows) | 7.1 at 96 kHz: 80 microframes take 10 ms of bus time, 11–13 frames per microframe, 8-channel loopback bit-exact. 44.1 kHz: exactly 4410 frames per 100 packets, each 44 or 45 |
+| Cable port | 8-channel cable: a strip on channels 7-8 and one on Auto (1-2) each get their own pair; buses on 1-2 and 5-6 land on their pairs; unfed channels are exactly silent |
+| Whole engine, real time (silent, in-process) | Engine 48 kHz. Cable "In" 6 ch at 44.1 kHz, 125 µs packets: its channels 5-6 reach a strip. Cable "Out" 8 ch at 96 kHz: that strip's bus fills channels 3-4 (full level, channel 6's inverted signal on channel 4 exactly), a −20 dB test tone's bus fills 7-8. Channels 1-2 and 5-6 exactly silent. 0 underruns on all three streams; worst 5 ms window −56 to −62 dB (ch 3-4, two resampling steps) and −70 to −86 dB (ch 7-8) |
+| Your existing cables after the update | Loaded unchanged as 48 kHz stereo; restarted with mic, both taps, headphones and the Chat cable OK |
+
+### On Windows, with a temporary test cable (2026-11-28, user's OK)
+A UAC2 cable "Tidepool Test 71" was attached, tested silently (−40/−60 dBFS, nothing routed to the headphones) and removed. Windows made it a default device on attach; Tidepool switched the defaults back within a second each time.
+
+| Check | Result |
+|---|---|
+| Windows accepts the device | Speakers side: 8 ch at 96 kHz on the first try (usbaudio2, 125 µs packets) |
+| Recording side as a microphone (first descriptor) | Device format 8 ch / 96 kHz, but Windows' default capture processing gave apps **stereo 48 kHz** (the mic effects only output stereo). Discrete channels instead of 7.1 positions didn't change that. **Fix: the recording side is a line input** ("Line (name)"): apps then get all 8 channels at 96 kHz in shared mode |
+| Playback side → strip (channels 5-6 of the 7.1 cable, via Windows loopback, converted to the 48 kHz engine) | Tone on channel 5: strip left at exactly −40.0 dB, right silent. Channel 6: right only. Channel 1: nothing. 0 underruns |
+| Bus → recording side (bus on channels 7-8, recorded like an app) | ch 7 and ch 8 at −63.0 dBFS RMS (the −60 dBFS-peak tone), ch 1–6 exactly silent; 20 s, **0 ms of dropouts, 0 discontinuities**; 0 underruns/overruns |
+| Same device, new format | Windows keeps its cached format: the endpoint still showed 8 ch / 96 kHz after a switch to stereo, and opening it failed (0x88890008). So each format needs its own device |
+| New device, same name | Windows numbered it: "2- Tidepool Test 71", "3- …", "4- …", even with the old device fully removed first. It remembers names of hidden devices |
+| Fix: each format has its own serial and name | 6 ch 44.1 kHz → "Speakers/Line (Tidepool Test 71 6ch 44.1k)"; 8 ch 96 kHz → "… 8ch 96k", no numbering. Back to 6 ch 44.1 kHz: Windows reused the first device, **same endpoint IDs** (apps keep their choice), right format, streams open |
+| After removing it | No test endpoints left; defaults still Headphones and the Scarlett microphone; the user's streams OK throughout |
+
+The user's own cables are UAC1 (48 kHz stereo): their serials, names and "Microphone (name)" endpoints are unchanged by all of this.
+
+## Phase 4: routing matrix and patchbay (2026-11-28)
+
+| Check | Result |
+|---|---|
+| Matrix logic (unit tests) | A route shows its level and badges ("-6 dB", "20 ms"); a mix-minus bus shows the mic as "auto" and an excluded input as excluded; after A1 → A2, the A2 → A1 cell is refused with the reducer's loop message; a bus can't feed itself |
+| Patchbay logic (unit tests) | A submix bus sits a column left of the bus it feeds; outputs on the right; every cable runs left to right; clicking 3 px from a cable selects it, empty space selects nothing; output cables aren't selectable; drop targets are buses and outputs, not inputs |
+| Build cost | 48 inputs × 24 buses (16 of them cables, with loop checks): 77 nodes, 199 cables, 1,728 cells in 20.7 ms. Rebuilt only while the Routing page is open |
+| Rendering (screenshots of a second window on the user's real config) | Matrix: Microphone → A1 Main and B1 Chat, Game and music/browser → A1 Main, the submix grid with its impossible diagonal; selected cell outlined, editor bar with level, delay, pre/post, channels, Disconnect. Patchbay: 3 inputs, 2 buses, 6 outputs (the two in use highlighted), selected cable in white |
+| Idle cost, patchbay open | 0.31 % of one core, 26.2 MB (same as the other pages) |
+| Interaction | Not clicked in the live window: every click would change the user's real routing. Click, drag and drop map onto the same reducer commands as the mixer and inspector, which are unit-tested; the user can try it on the Routing page |
+| Mixer capacity (engine benchmark, every effect on) | 32 strips × 16 buses: 4.3 % of one core. 128 × 64 (the new maximum): 17.4 % |
+
+### Phase 4 polish, tested live (2026-11-29)
+A second window (from `target/diag`) received posted mouse and key messages: only moves, scrolling and keys that change nothing in the mix. Connections were never clicked in a window showing the user's real mix. A display-only demo mode (`--dev-demo-mix 48x24`: the window ignores the engine's config and sends no commands) gave large mixes to scroll.
+
+| Check | Result |
+|---|---|
+| Drag a patchbay box | "Game" moved exactly 200 px down; its cable followed during the drag (11 moves, the pointer grab held while the box list updated in place); position saved to `ui.json` ([24, 284], on the 4 px grid); "Reset layout" appeared |
+| Reset layout | Box back in its automatic place, saved positions emptied, button hidden. The user's routing unchanged throughout |
+| Keyboard | Click on a connected cell (selection only) → Down, Down, Right moved the focus outline to Browser → B1 Chat; Escape closed the editor; nothing connected or removed |
+| Fixed headers (48 × 24 demo) | Scrolled down and right: bus names stayed on top and input names on the left, aligned with the cells |
+| Rendering cost | See PERFORMANCE.md. Found and fixed: the page rebuilt on every status update (7 % of a core idle at 48 × 24, now 0.31 %), and canvas-sized cable paths made scrolling cost a whole core (now 40 % at 48 × 24, 10 % at 16 × 8) |
+
+## Phase 5, step 1: effect chains (2026-11-29)
+
+| Check | Result |
+|---|---|
+| Model (unit tests) | New strips: gate, EQ, compressor, all off; buses: EQ. Add (starts on), move, duplicate (new id, same parameters), mix clamped to 0–1, enable, bypass, remove; wrong-type replace and unknown parameter refused; the old gate/EQ/compressor commands edit the first effect of their type and add one if missing; at most 16 per chain; effect edits never reopen streams. Every parameter of every type: defaults in range, values clamped to the maximum. Wire format: `{"id":7,"enabled":true,"type":"compressor","threshold_db":-18.0,...}`, missing `enabled`/`mix` default to on/1 |
+| Migration (unit test) | A config from before chains: the gate (on, −40 dB), EQ (on, 90 Hz high-pass) and compressor (off, 4:1) become chain entries with their settings; new ids clash with nothing; the old fields aren't written back; saved and loaded again, identical |
+| Migration of the user's real config (on a copy, before an engine with chains loads it) | All four strips (Microphone, Game, Browser, Music) and both buses migrate: every on/off state, gate threshold, compressor ratio and EQ band (frequency, gain, including the Browser strip's EQ) carried over; everything else unchanged. `TIDEPOOL_TEST_CONFIG=<copy> cargo test -p tidepool-proto -- --ignored migrates_a_real_config` |
+| Audio (unit tests) | Order matters (EQ then compressor vs compressor then EQ give different levels, as expected); bypass and disabled effects leave audio untouched and disabled effects stop processing; 50 % wet blends halfway; switching off fades out, no jump; a message for a moved effect is ignored; a rebuilt chain keeps a compressor's state (still reducing after the change, unlike a fresh one) |
+| Mixer (unit test) | A chain sent through the allocation queue doubles the level as configured (+6 dB EQ); the old chain comes back through the trash queue with its kept effects moved out |
+| Chain overhead | 128 × (gate, EQ, compressor) for 2 s of audio: chain 258–269 ms, the same processors called directly 260–262 ms: no measurable overhead |
+| Effects tab (screenshots, demo window) | Chain rows with switch, name, summary, move up/down, duplicate and remove icons; Bypass; "+ Add effect"; the selected compressor's editor: Mix, Threshold, Ratio, Knee, Attack, Release, Makeup. Found and fixed: the panel's filler took half the height from the tab's scroll area; symbol glyphs missing from the font were replaced by line icons |
+
+## Phase 5, step 2: remaining built-in effects (2026-11-29)
+
+Each effect is tested on its own, with sines or impulses whose output can be measured (`crates/dsp`, 15 new tests), then all 18 types together through the real chain (`crates/engine`).
+
+| Effect | What the test checks |
+|---|---|
+| Filter | 12 dB/octave high-pass at 200 Hz: below −20 dB two octaves down, flat (±0.2 dB) at 2 kHz; 24 dB/octave: below −44 dB; the 4th-order Butterworth is −3.01 dB at its cutoff (±0.05); a notch removes its frequency (below −30 dB) |
+| Graphic EQ | +6 dB at 1 kHz measures 6 dB (±0.3) while 63 Hz stays flat; a flat EQ has no active bands, so it costs nothing |
+| Stereo width | 0 % gives mono; 200 % doubles the side signal (exact values) |
+| Phase / alignment | The right channel is inverted and the left delayed by exactly 48 frames (1 ms), sample-exact |
+| Expander | Static curve: 10 dB under the threshold at 2:1 gives 10 dB more cut, limited by the range; a −50 dB tone comes out at −60 dB (±1) once settled |
+| Limiter | Bursts up to +6 dBFS with single-sample spikes never exceed a −6 dB ceiling. Quiet audio comes out unchanged, exactly 72 frames (1.5 ms) later. A loud sine stays clean: 3rd harmonic below −40 dB, so the limiter rides the gain and doesn't clip |
+| De-esser | A loud 8 kHz tone is turned down 8–13 dB (range 12 dB); 300 Hz and a quiet 8 kHz tone change less than 0.3 dB |
+| Multi-band compressor | With ratio 1 the three bands sum back flat (±0.2 dB) at 60 Hz–9 kHz, including at both crossovers; a loud 80 Hz tone is compressed by over 10 dB while a 6 kHz tone is untouched (±0.3 dB) |
+| Auto gain | −32 dB and −10 dB inputs both end at the −20 dB target (±0.5); −40 dB is lifted only by the 12 dB maximum; silence holds the gain |
+| Loudness | The meter reads a −20 dBFS 1 kHz stereo sine at −17 LUFS (±0.7, as BS.1770 predicts); the normaliser brings it to −23 LUFS (±0.7) |
+| Bass enhancer | A 60 Hz tone gains 2nd and 3rd harmonics and keeps its fundamental; a 2 kHz tone is untouched |
+| Exciter | A 3 kHz tone gains a 9 kHz harmonic; a 200 Hz tone is untouched |
+| Delay | First echo at exactly 100 ms, the second at half level (50 % feedback), nothing in between; ping-pong puts the first echo on the left only and the second on the right only |
+| Reverb | A large room's tail at 1 s carries over 10 × the energy of a small room's, and it still dies away (under 20 % by 2.8 s); always finite |
+| Pitch shift | +12 semitones turns 440 Hz into a tone where 880 Hz is over 4 × stronger than 440 Hz; at 0 semitones steady input passes at unity, delayed by half a grain (1200 frames) |
+| All types, through the chain | Noise, a loud sine burst (+3.5 dBFS), silence and quiet noise at 44.1, 48 and 96 kHz, with every parameter at its minimum, default and maximum: always finite and never runaway (peak under 64). Costs in PERFORMANCE.md |
+| Parameters (proto) | Every type round-trips through JSON and has a summary and unique parameter keys; every default is in range and every key clamps to its maximum; unknown keys (`g11` too) are refused; filter type set by index; the limiter and pitch shift report their delay (72 and 1200 frames at 48 kHz), the reverb none |
+| Editor (ui) | Every slider of every type maps to its range and back (minimum and maximum exact) |
+| Effects tab (screenshots, demo window: `--dev-demo-mix 4x2 --dev-select strip:5 --dev-tab 3 --dev-fx N`) | A chain of gate, EQ, compressor, filter, de-esser, multi-band compressor, limiter and reverb, with readable summaries ("High-pass 80 Hz", "above 6.0 kHz, up to 10 dB", "splits at 200 Hz and 2500 Hz", "room 60 % · 25 % wet"); the multi-band and reverb editors with their sliders and units |
+
+## Phase 5, step 3: sidechain compression and ducking (2026-11-29)
+
+| Check | Result |
+|---|---|
+| Ducker (dsp) | A key at −20 dBFS turns a steady signal down by 12 dB: about 7.6 dB after one 20 ms attack time, 12 dB (±0.01) after 200 ms, held while the key lasts. After the key stops it stays down for the 300 ms hold, is coming back after 1 s, and is within 0.2 dB of unity after 4 s. A key below the threshold, or no key, leaves the signal bit-exact. Losing the key while ducked comes back smoothly, with no jump |
+| Sidechain compressor (dsp) | A −40 dB input keyed by a −8 dB signal (12 dB over a −20 dB threshold at 4:1) comes out 9 dB down (±0.5); a loud input with a silent key is untouched, bit-exact |
+| Key taps (engine) | A tap returns exactly the last N frames for blocks of 5 to 2048 frames, across the ring's wrap; silence before anything was written; only key sources get a tap; a missing tap reads as silence; config ids map to mixer slots |
+| Keyed effects in a chain (engine) | Ducker and compressor keyed through the bank: a silent key leaves −26 dBFS untouched, a loud key turns it down by more than half; the same effect without a key ignores the bank |
+| Mixer, end to end (engine) | Music listed before the microphone and ducked under it: the microphone is processed first, so the music is already 12 dB down within the first 480-frame block. Muting the microphone brings the music back up; pulling the microphone's fader down to −60 dB doesn't (the key is before the fader) |
+| Key set while running (engine) | What the engine sends for `SetEffectKey`: a tap through the allocation queue, then the ducker's settings with its key. The music ducks; when the key is removed, the music comes back and the tap returns through the trash queue to be freed off the audio thread |
+| Model (proto) | Keys to another strip or a bus accepted; to itself, to a missing strip, or on an effect type without a key input refused; not a stream change. Wire format `"key":{"kind":"strip","id":N}`, left out when there's none; duplicates keep the key. Key order puts the microphone before the music even when the music is listed first; a key cycle still lists every strip once. Removing the key strip clears the keys; loading drops keys to missing strips, to itself and on types without a key input |
+| Editor (ui) | Key choices: None, the other strips, the buses (never the effect's own strip). The note under the picker asks for a key when ducking has none, names the key when it has one, and says when a key reacts one block late (a strip keyed by a bus) |
+| Effects tab (screenshot, demo window: `--dev-demo-mix 4x2 --dev-select strip:9 --dev-tab 3 --dev-fx 3`) | The second input's chain ends with Ducking, its row reading "key Microphone · down 12 dB…"; the editor shows Key (sidechain): Microphone with "Turned down while Microphone is above the threshold.", then Mix, Key above, Turn down by, Attack, Hold, Release |
+
+## Phase 5, step 4: noise suppression (2026-11-29)
+
+| Check | Result |
+|---|---|
+| RNNoise port (rnnoise) | 300 frames of a voiced tone in bursts over broadband noise through `crates/rnnoise` and through the published `nnnoiseless`: largest output difference 0 on the 16-bit scale, same voice probabilities |
+| Framing (dsp) | Blocks of 240, 336, 480, 512 and 960 frames into 480- and 256-frame hops: a pass-through comes out exactly `hop − gcd(block, hop)` frames late (240, 432, 0…), with no gaps. Blocks that change size (480, 240, 100, 700, 2000) add delay once and stay continuous |
+| Latency (dsp) | With no reduction, both modes are a pure delay: an impulse comes out at exactly the reported `latency_frames()`, unchanged in level, for blocks of 240, 480 and 336 frames; never more than the stated maximum |
+| Steady noise (dsp) | Hiss at about −40 dBFS with a 20 dB limit: down 15–21 dB once learned. A −20 dBFS 1 kHz tone in it keeps its level within 1 dB |
+| Voice (dsp) | Steady noise alone: with a 12 dB limit, down 9–13 dB (the limit holds); with 30 dB, RNNoise takes white noise down about 22 dB by itself. Voice probability for noise stays below 0.5. Off 48 kHz, Voice runs as Steady |
+| Robustness (dsp) | Switching mode back and forth every 50 blocks with loud noise: always finite and bounded |
+| Through the chain (engine) | Every parameter at its minimum, default and maximum, at 44.1, 48 and 96 kHz: finite, no runaway (the all-types test) |
+| Editor (ui) | Notes: Voice at 48 kHz says it works on the mono mix and adds up to 20 ms; at 44.1 kHz it says it runs as Steady noise; the limiter's note says 1.5 ms; effects without delay get no note |
+| Effects tab (screenshot, demo window: `--dev-demo-mix 4x2 --dev-select strip:17 --dev-tab 3 --dev-fx 3`) | Input 3's chain ends with Noise suppression ("Voice, up to 30 dB"); the editor shows the note, Mix, Type: Voice, Most reduction 30.0 dB |
+
+## Phase 5, step 5: presets (2026-11-29)
+
+| Check | Result |
+|---|---|
+| Factory presets (proto) | Every parameter key they set exists and every value is already in range; keys unique; spot checks (the heavy compressor is 6:1, the telephone EQ has 3 active bands, flat has none) |
+| Reducer (proto) | Save an effect preset, change the effect, load it back: the settings return and the effect stays off as it was; saving under the same name updates it. Refused commands (a compressor preset on a gate, an unknown factory key, a blank name, a missing strip, a missing preset, an empty import) leave the config exactly as it was, id counter included. A factory chain replaces the chain with new ids and switches bypass off. The ducking chain connects to the strip called Microphone and never to its own strip. A saved chain keeps its key by name; renames refuse clashes; adding one effect from a factory reverb gives it the preset's 30 % mix. Exported and imported twice into another mix: names become "Under mic (2)" etc., and the key connects to that mix's Microphone. A hand-edited config: an out-of-range ratio clamped (500 to 20), an empty name named, an id clashing with a strip given a new one. Configs from before presets load with none |
+| File format (proto) | Round trip; `"tidepool_presets": 1`; newer versions refused ("made by a newer Tidepool"); other JSON and non-JSON refused with a readable message; names trimmed, at most 64 characters, " (N)" for clashes |
+| Window (ui) | Menus list the user's presets first ("Yours: Mine"), then factory ones; the compressor menu has the three factory compressor presets; a type with no presets has none (the menu is hidden). Import is checked on a copy first and reports "Imported 1 effect preset and 1 chain preset from mine.json."; Settings → Presets lists chains ("Chain · 3 effects") and effect presets by type |
+| Effects tab (demo window, clicks posted to that window only) | "Load a chain preset…" lists "Yours: My voice chain" then the six factory chains. Picking "Voice: clean" asks "Replace this chain with "Voice: clean"? Its 8 effects and their settings are replaced." with Cancel/Replace; Cancel clears it. "Save chain…" opens a name field filled with "Microphone chain", selected. The selected compressor shows "Load a preset…" and "Save preset…" |
+| Settings → Presets (demo window) | Import… and Export…, "1 effect preset and 1 chain preset of your own…", rows "My voice chain · Chain · 8 effects" and "My squash · Compressor" with Delete. The Windows file dialogs themselves weren't opened in testing (they need clicks on the desktop's dialog) |
+
+## Phase 6, step 1: multitrack recording (2026-11-30)
+
+| Check | Result |
+|---|---|
+| WAV files (engine) | 24-bit PCM: 44-byte header, sizes and bytes per second right, half scale = 4194304, overs clamped to full scale, NaN written as silence. 32-bit float: format 3, 18-byte fmt, `fact` chunk with the frame count, overs kept. The header is correct when rewritten mid-recording |
+| Taps (engine) | Three tracks over four blocks: each gets exactly its frames; a track whose strip isn't in the mixer records silence; a full ring counts what it lost |
+| Mixer, end to end (engine) | A strip recorded before its −20 dB fader (0.25 in, 0.25 recorded), the bus as heard (0.025), a muted strip and a missing one as silence, all exactly 4800 frames after 10 blocks. After a rebuild that puts a new strip in front, the recording moves to the new mixer and follows the microphone into its new slot, and the other tracks keep pace. Stopping hands the taps back through the trash queue |
+| Recording to disk (engine; files under `target/test-recordings`) | Two tracks with the same name become "Mic_ 1.wav" and "Mic_ 1 (2).wav" (a colon cleaned out). 50 blocks, then a simulated engine restart (`reattach`), then 50 more: exactly one second recorded, the file holds 48 000 × 6 bytes, the audio after the gap comes from the new taps, and the status notes "1 short gap". A second recording with the same name gets "Take (2)"; no tracks is refused. An engine that never comes back: the writer finishes the files after 10 s with "stopped: the audio engine stopped" |
+| Settings (proto) | Tracks that no longer exist dropped, duplicates removed, a blank folder means the default; file names cleaned (forbidden characters, trailing dots, reserved names like CON) |
+| Record page (ui) | Times ("4:05", "1:02:03"), sizes ("41.2 MB"), every strip and bus listed with its switch and, while recording, its file's size; toggling adds or removes a track; the line under the time ("2 tracks · 3.0 MB", "Last recording: 1:05, 2 files in …") |
+| Record page (screenshot, demo window `--dev-demo-mix 4x2 --dev-page 6`) | Start recording, 0:00, folder with Open folder / Change…, format, the inputs and outputs with Microphone and A1 Main switched on |
+| Live recording | Not run yet: it would record the user's real audio, so it waits for the user's OK |

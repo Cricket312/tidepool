@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dsp",
+    "crates/proto",
+    "crates/rnnoise",
+    "crates/engine",
+    "crates/engined",
+    "crates/ui",
+    "crates/usbip",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"   # engine catches panics in non-RT threads; RT code never panics by design
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2      # keep dependencies fast in debug builds (audio needs it)

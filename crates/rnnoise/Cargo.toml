@@ -1,0 +1,15 @@
+[package]
+name = "tidepool-rnnoise"
+description = "RNNoise noise suppression (Xiph.Org), from nnnoiseless 0.5.2, with FFTs planned up front so processing never allocates"
+version.workspace = true
+edition.workspace = true
+# The RNNoise / nnnoiseless code keeps its own license (see LICENSE, AUTHORS).
+license = "BSD-3-Clause"
+publish.workspace = true
+
+[dependencies]
+realfft = "3.5"
+
+[dev-dependencies]
+# The original, to check that this version gives the same output.
+nnnoiseless = { version = "0.5.2", default-features = false }

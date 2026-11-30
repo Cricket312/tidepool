@@ -1,0 +1,58 @@
+# Design system
+
+Goal: a calm, premium, professional look. Deep charcoal-aqua surfaces, one seafoam accent, restrained motion, clear hierarchy. No default framework widgets.
+
+All tokens live in `crates/ui/ui/theme.slint` (`Theme` global). Screens never hard-code colours, radii, spacing or type sizes; changing `Theme` restyles the whole app.
+
+## Tokens
+
+**Surfaces, back to front (dark):**
+
+| Token | Value | Use |
+|---|---|---|
+| `bg` | `#0b1214` | Window background |
+| `panel` | `#0f181b` | Sidebar, inspector |
+| `card` | `#142024` | Strips and cards |
+| `card-hover` | `#18272c` | Hovered or selected card |
+| `raised` | `#1c2e34` | Popups, active tab |
+| `track` | `#0c1517` | Slider, fader and meter tracks |
+| `border` / `border-strong` | `#1e2f35` / `#2a424a` | Edges |
+
+Light-mode values sit alongside each token.
+
+**Text:** `text` `#e4efed`; `text-2` `#8fa7a3` for secondary text; `text-3` `#5a716d` for labels and hints.
+
+**Accent:** `accent` `#3ddbb5` (user-selectable), plus `accent-soft` (14% alpha, for selected backgrounds) and `on-accent` `#04201a` (text on the accent).
+
+**Semantic:** `mute` / `danger` `#f2667a`; `solo` / `warn` `#f2c35c`; `ok` `#5bd38e`.
+
+**Meter fill:** a gradient matched to the meter scale (−60 to +3 dB): calm green below −12 dB, amber to −3 dB, red above.
+
+**Shape:** radii `r-xs` 4, `r-sm` 6, `r-md` 10 (cards), `r-lg` 14 (panels).
+
+**Spacing:** `s1`–`s5` = 4, 8, 12, 16, 24 px.
+
+**Type:** 10 px labels (uppercase section titles with 0.8 px tracking), 11–12 px body, 14 px strip names, 18 px panel titles, 22 px page titles. Semibold (600–650) for names and values; regular for descriptions.
+
+**Motion:** `fast` 90 ms (hover, toggles), `normal` 160 ms (switches, nav indicator), easing ease-out. Animation is never needed to understand state.
+
+## Components (`widgets.slint`)
+- **Chip:** compact toggle for mute (red), solo (amber), routes (the bus colour) and FX enables (accent).
+- **Fader:** linear in dB from −60 to +12, with an off stop at the bottom and ticks every 12 dB (0 dB emphasised). Dragging is relative, so the thumb never jumps; double-click resets to 0 dB; the wheel moves 1 dB per step. It shows its local value while dragging so engine echoes can't make it jitter.
+- **HSlider / ParamRow:** normalised 0–1. Rust maps it to real units (log for frequency and time) and supplies the readout text. Double-click resets; the wheel nudges.
+- **StereoMeter:** RMS as the solid bar, peak as a translucent cap, a peak-hold line (red near 0 dBFS), and a latched clip dot.
+- **Dropdown:** a themed popup (std ComboBox follows the platform style).
+- **Switch, Card, SectionTitle, Primary/GhostButton.**
+
+## Patterns
+- **Strip anatomy, top to bottom:** colour bar → name and source → gain → FX chips → route chips → balance → fader and meter (takes the remaining height) → dB readout → mono/phase → mute/solo.
+- **Progressive disclosure:** strips show switches only; clicking a strip opens the inspector with full EQ and dynamics editing.
+- **Status:** the top-right pill shows engine state, sample rate and output latency. Devices show a green dot when streaming.
+- **Honesty in the UI:** unbuilt features don't appear as dead controls.
+- **Effects tab (inspector):** the chain as rows, top to bottom in processing order: switch, name and one-line summary, then small line-icon buttons (move up, move down, duplicate, remove). The selected row has an accent border and opens its editor below: wet/dry first, then the effect's parameters as sliders, switches or menus, generated from its description. "Bypass" turns amber when on.
+- **Routing page:** one grid cell or one cable per connection, tinted with the bus colour (cells) or the source colour (cables). Off cells are empty and show "+" on hover; automatic mix-minus sends are faint ("auto"); impossible cells (a bus to itself, a feedback loop) show a dot and a not-allowed cursor, and clicking one explains why. The selected connection gets a white outline or cable and opens one editor bar at the bottom, shared by both views. The keyboard focus is an accent outline. Matrix headers stay in view while the cells scroll. Patchbay boxes show a grab cursor and can be moved; ports show a crosshair and start cables.
+
+## To review
+- Light theme hasn't been visually reviewed yet.
+- Custom font: the system font (Segoe UI) is used for now; bundling Inter is optional.
+- Icons are simple line paths on a 24 px grid (`Icons` global); a fuller set is needed for the later views.

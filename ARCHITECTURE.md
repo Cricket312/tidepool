@@ -1,0 +1,224 @@
+# Architecture
+
+## Processes
+
+```
+ tidepool.exe (window)            tidepool-engine.exe (engine, always running)
+ ─────────────────────            ──────────────────────────────────────────
+ Slint UI, software renderer      control thread ── owns MixerConfig (source of truth)
+ mirrors MixerConfig        ◄──►  IPC server (named pipe, owner-only DACL)
+ never touches audio              audio threads (MMCSS "Pro Audio"):
+                                    clock thread  ── main output device, runs the mixer
+ Macro pad companion, Aqua  ◄──►    capture threads ── one per input strip
+ Glass, scripts (same API)          secondary output threads ── one per extra device
+```
+
+**Why two processes:** the spec requires that closing, freezing or crashing the interface never interrupts audio. A separate process is the only guarantee. Killing the window was tested and audio continued with zero glitches. Closing the window also frees all of its memory, because the process exits. Both processes are measured and reported in [PERFORMANCE.md](PERFORMANCE.md), so splitting them hides no resource use.
+
+**Watchdog:** if the window loses its connection unexpectedly, it relaunches the engine (at most once every 5 s). A deliberate exit (tray "Exit", Settings "Stop engine and quit", or the API `shutdown`) broadcasts `shutting_down` first, and the window then closes instead of restarting the engine.
+
+**Tray and background mode:** the engine owns the tray icon. It runs on its own thread with a hidden window and a Win32 message loop, which is the only way to receive tray clicks. Menu choices are sent to the control loop as messages, so they go through the same command path as API clients. "Open mixer" raises a connected window (`activate` event) or launches `tidepool.exe`. Release builds of the engine use the Windows subsystem, so starting at login shows no console; the command-line modes attach to the parent console instead.
+
+## Engine threads and real-time rules
+
+The **clock thread** waits on the main output device's WASAPI event. On each wakeup it:
+1. drains parameter messages from a lock-free SPSC queue (`rtrb`),
+2. pulls every input through its clock bridge,
+3. runs the mixer,
+4. writes the main output and pushes other buses into their bridges.
+
+All audio threads register with MMCSS "Pro Audio" at high priority, including the virtual cables' USB/IP reader, pacer and writer threads. At normal priority, a full-CPU compile stalled those for 27 ms in the first stability run.
+
+Rules for this thread and the capture and secondary output threads: no heap allocation, no locks, no file, network or console I/O, no logging. Buffers are sized when the mixer is built on the control thread. Errors leave the loop and are reported through a channel. Meters and statistics are atomics the control side reads.
+
+If no main device works, the clock thread falls back to a 10 ms timer so inputs stay metered until a rebuild succeeds.
+
+## Signal flow
+
+```
+strip:  input → gain → phase/mono → effect chain → [meter]
+        → pre-fader sends (× mute/solo)
+        → fader × balance × mute/solo → post-fader sends
+send:   channel mode (stereo/mono/L/R/swap) → delay → level → bus
+        (mix-minus buses also get every non-excluded strip, post-fader, at unity)
+bus:    Σ → fader/mute → effect chain → submix sends to later buses → safety limiter → mono fold
+        → clamp ±1 / NaN guard → [meter] → output delay → device
+        (buses run in dependency order; the reducer refuses loops, including through cables)
+```
+
+All gain changes ramp linearly over 15 ms, so faders, mutes and routes never click. Disabled effects cost nothing: the processing call is skipped, and an EQ whose bands are all flat is skipped too.
+
+## Clock bridging (drift compensation)
+
+Every device has its own crystal, so two "48 kHz" devices drift apart by tens of ppm. Each bridge between threads is a ring buffer plus a 4-point cubic resampler running at a ratio within ±0.5% of 1.0. A PI controller steers the ratio to hold the buffer at its target fill.
+
+Lesson learned (see `crates/dsp/src/resample.rs`): the raw ring-buffer fill jumps by a whole capture packet whenever one lands. Sampling that at the output block rate aliases into slow beat patterns that the controller chased; at 60 ppm there was a full-packet jump every ~83 s. The fix was to timestamp each write and use the **time-interpolated** fill, as JACK-style bridges do. Simulated at ±100 ppm, it holds the fill within one packet, with ratio wobble below 5×10⁻⁴.
+
+Target fill = largest producer packet + largest consumer block + margin. The margin starts at 2 ms, the minimum safe latency for regular devices. Two refinements came from stability runs:
+- Packet and block sizes can vary (the Low output queue writes one period ± jitter), so the target tracks the largest seen, including across re-primes.
+- Some producers are irregular: a loopback tap's 10 ms packets follow the cable's USB timing and can bunch up. Each underrun grows that bridge's margin by 2 ms, up to +20 ms, so it settles at the smallest cushion its source needs. Each clean minute shrinks it by 1 ms again, so a burst of load (a game loading, a compile) doesn't keep the latency up for good.
+
+Each stream reports its underruns, overruns and current cushion (`bridge_ms`, including the resampler's delay) in the engine status.
+
+### Sample-rate conversion
+
+- **Virtual cables** are 48 kHz devices. Their bridges have different rates on the two ends (48 kHz cable, engine at 44.1/48/96 kHz...), and convert with Tidepool's own resampler, `crates/dsp/src/sinc.rs`: 64-tap windowed sinc (Kaiser, β = 8), 128 tabulated phases with linear interpolation between them, cutoff at 0.9 × the lower Nyquist frequency. The bridge's ratio is then the nominal ratio × the drift correction, and the PI controller works in consumer frames so its loop behaves the same at any ratio. Fill and target are in producer frames; the consumer block counts as block × ratio. Measured: error below −70 dB, 0.67 ms of added delay, 0.2 % of a core per stereo stream. The cable's loopback tap also opens at 48 kHz, so Windows doesn't resample it first.
+- **Bridges with the same rate on both ends** keep the cheap cubic interpolator: it only corrects drift (±0.5 %), where its error is far below audibility, and adds only 1–2 frames of delay.
+- **Physical devices** whose mix format isn't float32 at the engine rate still use Windows' shared-mode converter (`AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`). Example: the Scarlett Solo's 44.1 kHz output against a 48 kHz engine. Its quality is good; ours could replace it later (opening the device at its own rate and converting in the bridge).
+
+## WASAPI stream strategy
+
+1. Mix format is float32 at the engine rate: use it natively. With `low_latency` on, ask IAudioClient3 for a period near 5 ms, aligned to the device's fundamental period.
+2. Otherwise: request float32 stereo and let Windows convert, at the default period of about 10 ms.
+
+Event-driven shared mode throughout. Exclusive mode (lower output latency, but other apps can't use the device) and ASIO are planned.
+
+## Control side and state sync
+
+`MixerConfig` (in `tidepool-proto`) is the single model. Every change is a `Command` applied by one deterministic reducer, `MixerConfig::apply`. The engine applies it, increments `rev`, and broadcasts `Applied { rev, command }`. Every client applies the same command to its own copy. A gap in `rev` makes a client re-fetch full state.
+
+The mixer, the routing matrix and the patchbay (Routing page) all go through this one reducer, so the spec's "no three separate routing systems" holds by construction. The Routing page's connection editor sends the same `SetRoute`, `SetRouteDelay`, `SetRouteOptions`, `SetBusSend`, `SetMixMinus` and `SetBusOutput` commands as the mixer's bus buttons and the inspector. Before connecting, it runs the command on a copy of the config, so cells and cables that would make a feedback loop are marked with the reducer's own explanation.
+
+Command kinds:
+- **Parameter** commands (fader, EQ, gate…) become `RtMsg`s for the audio thread. They take effect within one block, with no glitch.
+- **Structural** commands (devices, adding or removing strips and buses, cables) rebuild after a 250 ms debounce, **partially**:
+  - Each stream (capture, cable tap, app capture, secondary output, cable bus) has a key: its device, channels, cable or app. A running, healthy stream whose key is unchanged is kept. Failed ones are reopened, and those no longer needed are stopped with their own stop flag (each stream has one).
+  - "Follow the Windows default" is resolved to the current default device first, so a changed default reopens exactly the streams that follow it.
+  - A new mixer is built on the control thread and handed to the clock thread through a lock-free queue (`MixerSwap`). Between two blocks, the clock thread moves the kept streams' bridge ends from the old mixer into the new one and swaps; the old mixer goes back to be freed off the audio thread.
+  - Cables whose USB/IP links change are reconnected; the others keep their links.
+  - Only engine settings (rate, periods, output queue), the clock device, or "Restart audio engine" restart everything.
+  - Stream status lives in a table keyed per stream, so keys stay valid as streams come and go. Verified live: 0 ms of dropouts on a running stream while strips and buses were added and removed.
+
+## Effect chains
+
+Model (`tidepool-proto::effects`): every strip and bus has `effects: Vec<Effect>` in processing order, plus `effects_bypass`. An `Effect` is an id, `enabled`, `mix` (wet share 0..1) and an `EffectKind` with its parameters. Each kind describes its parameters (`params()`: key, label, range, default, unit, scale) and sets one by key (`set_param`, clamped). The UI's Effects tab, the API and, later, MIDI and automation all use these descriptions, so a new effect type needs no editor code of its own. Strips get gate → EQ → compressor (off) and buses an EQ (off) when created; configs from before chains are converted on load, keeping their settings.
+
+Audio side (`engine::fx`):
+- A `Chain` holds one slot per effect: the processor inline, its latest parameters, and a wet smoother (10 ms fades when an effect is switched on or off, or its mix changes).
+- **Parameter changes** are small `RtMsg::Fx` messages applied in place (ignored if the slot no longer holds that effect id).
+- **Structural changes** (add, remove, move, duplicate) send a whole new chain built on the control side (`RtAlloc::Chain`). On the audio thread the new chain *adopts* the effects it keeps from the old one by id (a move, no allocation), so a compressor's envelope or filter memory carries on, then applies its own copy of their settings (messages sent meanwhile may have missed them). The old chain goes back through the trash queue to be freed off the audio thread.
+- Disabled effects are skipped after their fade, so they cost nothing; a whole bypassed chain costs nothing. Measured, the chain adds no cost over calling the same processors directly.
+- The bus safety limiter stays outside the chain, always last.
+
+The processors (`tidepool-dsp`): `biquad`/`eq` (parametric EQ), `tone` (graphic EQ, filter, stereo width, phase/alignment), `dynamics` (gate, compressor), `dynamics2` (expander, lookahead limiter, de-esser, 3-band compressor), `level` (auto gain, loudness normaliser), `color` (bass enhancer, exciter), `time_fx` (delay, reverb, pitch shift). They share one shape: `new(sample_rate, params)` allocates everything (delay lines are sized for the parameter's maximum at that rate), `set_params` and `process_stereo` never allocate, and `reset` clears the state. Notes on the less obvious ones:
+- **Limiter**: the gain is the minimum over the lookahead window (a sliding minimum with a monotonic queue), smoothed by a box average of the same length, and the audio is delayed by that length. The gain is therefore fully down before a peak arrives, and the output can't go over the ceiling.
+- **De-esser**: a dynamic high shelf. The level above the frequency is measured on a side chain, and the shelf's gain is recomputed every 16 frames.
+- **3-band compressor**: Linkwitz-Riley crossovers (4th order). The low band also goes through an all-pass at the upper crossover, so the three bands sum back flat.
+- **Reverb**: a Freeverb-style network (8 parallel comb filters with damping, then 4 all-passes per channel), with delays scaled to the sample rate.
+- **Pitch shift**: two delay-line taps that sweep at the pitch ratio, faded in and out with sin² windows half a grain apart, so their gains always add to 1. It adds half a grain of delay.
+- **Loudness**: BS.1770 K-weighting (a +4 dB shelf at 1.7 kHz and a 38 Hz high-pass) then a running mean square with a 1.5 s time constant (close to the standard's 3 s short-term window). Below −70 LUFS the gain holds.
+
+Effects that delay the audio report it (`EffectKind::latency_frames`: limiter lookahead, half a pitch grain, the smaller phase delay). It isn't compensated yet. The plan (step 6) is to feed it into the route-delay machinery that already aligns routes.
+
+### Sidechain keys
+
+A compressor or a ducker can have a `key`: another strip or bus whose level drives it (`Effect::key`, set with `SetEffectKey`). The reducer refuses a key on other types, on the effect's own strip or bus, or to one that doesn't exist. Removing a strip or bus clears the keys that pointed at it, and loading a config drops invalid ones.
+
+On the audio thread (`engine::keys`):
+- Each strip or bus used as a key has a `KeyTap`: a ring of its last `MAX_BLOCK` frames. Strips write theirs after their effects and mute, before the fader (silence when muted or without input); buses write their output as heard, before the output delay. Strips and buses that aren't keys have no tap and cost nothing.
+- A keyed effect's slot has its own key buffer. Each block, it copies the latest frames from the key's tap into that buffer, then the effect detects on them instead of on its own input.
+- Strips run in key order (`MixerConfig::strip_key_order`, sent as `RtMsg::StripOrder`): a strip that keys another one is processed first, so its frames are from the same block. A key that hasn't run yet in this block (a bus keying a strip, or a bus later in the bus order) gives the frames just before. It is one block late but still continuous. Key cycles are allowed and broken the same way.
+- A key carries only level into the effect, never audio into the mix, so keys can't create feedback loops and aren't part of the routing graph.
+- Changing a key is a parameter change (`RtMsg::Fx` carries the key's slot). The engine gives the audio thread a tap through the allocation queue when a strip or bus becomes a key (`RtAlloc::KeyTap`), and takes it back to be freed when it no longer is. A missing tap reads as silence.
+
+The ducker (`dsp::duck`) follows the key with a peak detector that releases in 10 ms. While the key is above the threshold, and for the hold time after it drops, the gain target is −amount. The gain moves there with one-pole attack and release in dB, and is converted to linear only while it is changing.
+
+### Noise suppression
+
+`dsp::denoise::Denoiser` has two modes, both built when the effect is created, so switching between them never allocates.
+- **Voice** is RNNoise: a small recurrent network over 22 bands, plus a pitch filter, on 10 ms frames at 48 kHz. It works on the mono mix of both channels on the 16-bit scale, and writes the result to both channels. "Most reduction" blends the output with the input of one frame earlier (RNNoise's output lags one frame), so noise goes down at most that far.
+- **Steady noise** is a short-time Fourier suppressor: 512-point frames (1024 at 96 kHz), half overlapped, sqrt-Hann windows. Per bin, it tracks a noise floor: the smoothed power's minimum, allowed to rise 4 dB/s, times 2 because a minimum reads low. The gain is a Wiener gain from a decision-directed a priori SNR (α = 0.98), never below the reduction limit, lightly smoothed across neighbouring bins. Both channels get the same gains.
+- **Framing**: blocks of any size are cut into the mode's frames and back. The output waits as little as the block size allows: `hop − gcd(block, hop)` frames, so nothing at 10 ms blocks with Voice, 5 ms at 5 ms blocks. If a block arrives that would run dry (the block size grew), the delay grows once, so the output never has gaps. `latency_frames()` gives the current delay. `EffectKind::latency_frames` gives the most it can be (20 ms for Voice, 10.6 ms for Steady), for the editor and for latency compensation later (step 6).
+- Voice needs 48 kHz. At other engine rates it runs as Steady noise, and the editor says so.
+
+**`crates/rnnoise`** is the RNNoise inference code from `nnnoiseless` 0.5.2 (BSD-3-Clause, notices kept), changed for real time. `nnnoiseless` reaches its FFTs through `easyfft`, which keeps FFT plans and scratch buffers in thread-local caches filled on first use. That means planning and allocating in the audio thread's first frame, and again after every full restart, since the audio thread is new each time. Here the FFTs (`realfft`) are planned with their buffers when the `DenoiseState` is created, on the control side, and the shared tables are built then too. `process_frame` never allocates, locks or plans. A test runs both versions on the same input and gets bit-identical output.
+
+
+### Presets
+
+`tidepool-proto::presets`. A preset effect is an effect's settings without its id and key slot. Its sidechain key is kept by name (`KeyName::Strip("Microphone")`), so a preset works in any mix that has a strip or bus of that name. Loading resolves the name, never to the effect's own strip or bus.
+- **Factory presets** are code (`factory_effects`, `factory_chains`): every client and the engine have the same ones, addressed by a stable key (`PresetRef::Factory("voice-clean")`). A test checks that every parameter key they set exists and every value is in range.
+- **The user's presets** are part of `MixerConfig` (`presets`): saved atomically with the mix and its backup, and changed only through the reducer (`SaveEffectPreset`, `LoadChainPreset`, `ImportPresets`...). So the window, the API and later automation all see the same library, and a preset load is just another command. Loading a chain is a structural chain change on the audio thread (a new `Chain` through the allocation queue). Loading an effect preset is a parameter change.
+- Every preset command checks everything before it changes anything, including allocating ids. A refused command isn't broadcast, so a half-applied change would leave the engine's id counter different from the clients'.
+- **Files**: `PresetFile` is the library plus `"tidepool_presets": 1`. Newer formats are refused rather than misread. Import runs on a copy of the config first (so the window reports exactly what will happen), then as `ImportPresets`, which clamps every setting and renames clashes ("Voice (2)"). Configs from disk get the same cleaning (`sanitize_presets`: names, ids that clash with anything else, limits).
+- **Dialogs** (`ui::files`): Windows' own Open and Save dialogs, each on its own thread with COM initialised there, owned by the Tidepool window. The answer comes back through `slint::invoke_from_event_loop`, so the UI thread never sits in a dialog's message loop with the app state borrowed.
+
+## Recording
+
+Settings are config (`MixerConfig::recording`: tracks, folder, format); starting and stopping are requests, so a recording is never "restored" by loading a config.
+- **Audio thread** (`engine::recorder::RecTaps`, inside the mixer): one lock-free ring per track, 3 s deep. A strip is written where its sidechain key is taken: after effects and mute, before the fader. A bus is written as heard, before its output delay. Every track gets exactly one block per mixer block: a strip with no input, a muted strip, or one that's gone gets silence at the end of the block. So the files can never drift apart, even if one track is silent for an hour. If a ring is full (the disk stalled for 3 s), the excess is counted as lost and reported.
+- **Mixer rebuilds**: the taps follow strip and bus ids, not slots. At a swap the clock thread first applies anything still queued for the old mixer (a recording started a moment ago), then moves the taps into the new mixer, which finds each track's new slot (`Mixer::adopt_recording`). No allocation, no gap.
+- **Full engine restarts** (a new clock thread): the old taps go away with the old mixer. The server gives the new engine fresh rings for the same writer and files (`Recording::reattach`), so the recording continues after a short gap, noted in its status. Only a changed sample rate ends it. If no engine comes back within 10 s, the writer finishes the files by itself.
+- **Writer thread** (`tp-recorder`): drains the rings every 20 ms into buffered files, rewrites the WAV headers every second (a crash leaves playable files), splits a file before 4 GB, checks free disk space every 10 s (stops below 200 MB), and finishes the files on stop or shutdown. Stopping sets a flag the mixer sees at its next block. The mixer then hands the taps back to be freed off the audio thread, and the writer drains what's left.
+- **Files**: `<folder>/<YYYY-MM-DD HH.MM.SS>/<strip or bus name>.wav` (names cleaned of characters Windows forbids, made unique). 24-bit PCM, or 32-bit float with a `fact` chunk; both stereo at the engine rate.
+## Device changes and recovery
+
+An `IMMNotificationClient` forwards plug, unplug and default-change events. The engine rebuilds when the Windows default changes and a strip or bus follows it, or when a previously failed stream's device might be back. A stream failure schedules one retry after 2 s, with a retry budget of 3 that resets on every device notification. This way an absent USB mic doesn't cause periodic glitches on the other devices.
+
+## Virtual devices: hybrid transport
+
+Virtual playback and recording endpoints ("cables") come from **emulated USB Audio devices**: a USB/IP server inside the engine, on 127.0.0.1, with usbip-win2 (Microsoft-signed) and Windows' built-in USB audio drivers on the other side. No kernel code is ours. Rationale, verification and measurements are in DRIVER.md.
+
+Each route uses the fastest transport that works for it:
+
+| Route | Transport | One way (measured) |
+|---|---|---|
+| Microphones, headphones, speakers | Direct WASAPI (IAudioClient3 low-latency periods); ASIO planned | headphones 16 ms (11 ms Low); mic ≥ 3.5 ms |
+| Apps → Tidepool (playback side of a cable) | **Endpoint loopback** of the cable's playback endpoint, plus a silent keep-alive stream so packets keep coming (`engine::cable_tap_thread`); USB/IP packets optional per cable | 20 ms (USB/IP: 34 ms) |
+| Tidepool → apps (recording side of a cable) | USB/IP isochronous IN, paced 1 ms per packet | 39 ms |
+
+Structure:
+- `crates/usbip`: protocol, UAC1/UAC2 device models, server with runtime `export`/`unexport`.
+- `crates/engine/src/cables.rs`: **`CablePort`**, the engine side of one cable. It lives across engine rebuilds. Each `Engine::start` connects fresh clock bridges to it: strips reading USB/IP packets, and the bus feeding the recording side. The pacer uses `try_lock`, so a rebuild never blocks it; that packet carries silence.
+- `crates/engined/src/cables.rs`: **`CableManager`** exports configured cables, runs `usbip.exe attach/detach` on worker threads, retries failed attaches (Windows may still be removing the previous instance), matches cables to their Windows endpoints by name, and detaches on exit.
+- `crates/engined/src/defaults.rs`: **`DefaultsGuard`**, which keeps the user's default devices after an attach, with permission (DRIVER.md).
+- **Loop protection:** while Windows points a default at one of Tidepool's cables, streams that follow "the default device" use the user's previous default instead (`DefaultOverride`). Device lists mark cable endpoints (`DeviceInfo.cable`), and the UI offers them only as cables, never as physical devices.
+
+Any other transport (e.g. a signed kernel driver, Plan B) can replace USB/IP behind `CablePort`'s two bridge ends without touching the mixer, routing model or UI.
+
+## Output queue
+
+WASAPI's usual pattern refills the whole buffer at every wakeup: about 2.2 periods queued with IAudioClient3. Measured on the onboard headphones, that's 16.0 ms from write to presentation at a 5 ms period. **Low** output latency keeps one period plus 2 ms queued instead: 11.0 ms. It tolerates a wakeup up to about one period late, where Standard tolerates more (`stream::frames_to_write`).
+
+## Latency compensation per route
+
+Each strip → bus route can be delayed by 0–500 ms (`Route.delay_ms`, `SetRouteDelay`), e.g. to line up a microphone (direct WASAPI) with game audio that arrives through a cable about 20 ms later. Delay lines are allocated on the control thread at full capacity (500 ms, 192 KB) and handed to the audio thread through a queue (`RtAlloc`). The lines they replace come back through a trash queue and are freed on the control thread. Later changes only move the read position, with a 10 ms crossfade. Verified live: a 100 ms route delay added exactly 100.0 ms end to end.
+
+## IPC
+
+A Windows named pipe, `\\.\pipe\tidepool-engine-<user>`, carrying newline-delimited JSON. See [API.md](API.md).
+- **Overlapped I/O:** synchronous pipe handles serialise reads and writes, which would stall meter output behind a pending read.
+- **DACL:** grants the current user and SYSTEM only.
+- **No network clients:** `PIPE_REJECT_REMOTE_CLIENTS`.
+- **Single instance:** the first pipe instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`.
+- **No impersonation:** clients connect with `SECURITY_IDENTIFICATION`.
+
+## Interface
+
+**Slint 1.19**, chosen over egui:
+- Retained mode: nothing redraws unless a property changes.
+- Fully custom components driven by one token file (`ui/theme.slint`).
+- Built-in animations.
+- Royalty-free licence with attribution.
+
+egui redraws the whole UI on any change, which costs CPU whenever meters move.
+
+**Renderer:** Slint's software renderer, not OpenGL. Measured, the OpenGL (femtovg) path used ~232 MB, mostly AMD driver heaps, against ~26 MB for software rendering, and the software renderer also used less CPU because it repaints only changed regions. `--renderer femtovg` stays available.
+
+**Data flow:** a single `Store` global holds all view data and callbacks. Rust keeps the `MixerConfig` mirror, rebuilds view rows when it changes (in place, so drags aren't disturbed), and applies meter ballistics (peak hold, 26 dB/s fall) at the meter rate.
+
+**Idle behaviour:** meters are unsubscribed while minimised; sessions and stats are polled only while their page is open.
+
+## Key decisions and trade-offs
+
+| Decision | Why | Cost / revisit when |
+|---|---|---|
+| Separate engine process | Audio survives UI crashes and freezes; closing the UI frees its memory | IPC hop for meters (negligible: ~2 KB at 30 Hz) |
+| JSON lines over a named pipe | Trivial for external clients (macro pad companion, scripts) | Shared-memory meters if many clients at 60 Hz ever matter |
+| Partial rebuilds with an audio-thread mixer swap | Structural changes don't interrupt unrelated streams | Engine-setting and clock-device changes still restart everything (a brief gap) |
+| Windows SRC for physical devices at another rate | Good quality, zero code | Our own sinc resampler (used for cables since Phase 2) |
+| Software renderer | ~9× less memory, less CPU, no GPU use | Re-measure on 4K and very large windows |
+| `windows` crate directly (no wrapper crates) | One dependency, full API access | More unsafe code; kept in `engine/src/win` |
+| USB/IP virtual cables instead of a kernel driver | Works with Secure Boot + HVCI, no paid certificate, no kernel code | 20 ms in / 39 ms out per cable; a signed WaveRT driver (Plan B) would be faster |
+| Endpoint loopback for the playback side of cables | 14 ms faster than the USB packets | One silent keep-alive stream per tapped cable |
+| Default output queue: Low | 5 ms less on every output; 0 glitches in the 30-minute run, including full-CPU stress | Standard stays available for PCs where Low glitches |

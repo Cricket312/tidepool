@@ -1,0 +1,16 @@
+[package]
+name = "tidepool-dsp"
+description = "Allocation-free real-time DSP building blocks (EQ, dynamics, meters, smoothing)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+# RNNoise (Xiph, BSD-3-Clause), adapted for real time: the "Voice" noise suppression.
+tidepool-rnnoise = { path = "../rnnoise" }
+realfft = "3.5"
+
+[features]
+serde = ["dep:serde"]
