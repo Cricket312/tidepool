@@ -1,0 +1,18 @@
+[package]
+name = "tidepool-asio-virtual"
+description = "Prototype: \"Tidepool Virtual ASIO\", an ASIO driver DLL that DAWs could load to exchange audio with Tidepool (GPLv3, part of the optional ASIO module)"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-only"
+publish.workspace = true
+
+[lib]
+# A real driver DLL (COM in-process server), and a library the tests call.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tidepool-asio = { path = "../asio" }
+tidepool-plugipc = { path = "../plugipc" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Registry"] }

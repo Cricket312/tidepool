@@ -2,7 +2,7 @@
 
 A lightweight Windows audio mixer and routing engine: a native replacement for Voicemeeter and Equalizer APO, with a Patchd-inspired interface. Rust audio engine, Slint interface, no accounts or telemetry; no network access unless you switch on network audio (VBAN, local network only).
 
-> **Status (2026-12-03): working on Phase 6, step 8 of 8 (virtual ASIO feasibility).** Phases 1–5 are done (Phase 5 finished with VST3 plugin hosting); in Phase 6, multitrack recording, macro buttons, channel remapping, exclusive mode, surround buses, optional ASIO support and VBAN network audio are done. A real engine runs today: device capture and playback, a mixer with strips and buses, effect chains with 20 built-in effects (including sidechain compression, ducking and noise suppression) and **VST3 plugins** (each in its own process, so a crashing plugin can't take the mix down), presets, multitrack recording, real meters, per-route latency compensation, per-app processing, submixes and mix-minus, **virtual audio cables** (USB/IP, no custom driver, Secure Boot stays on), a routing matrix and patchbay, and a local API. ASIO is an optional module (below). Early, unreleased software: there's no installer yet. See [FEATURES.md](FEATURES.md) for exact status and [ROADMAP.md](ROADMAP.md) for the plan.
+> **Status (2026-12-03): Phases 1–6 are done; Phase 7 (customisation and integrations) is next.** Phase 5 finished with VST3 plugin hosting; Phase 6 added multitrack recording, macro buttons, channel remapping, exclusive mode, surround buses, optional ASIO support, VBAN network audio, and a virtual ASIO prototype that showed it needs no kernel driver. A real engine runs today: device capture and playback, a mixer with strips and buses, effect chains with 20 built-in effects (including sidechain compression, ducking and noise suppression) and **VST3 plugins** (each in its own process, so a crashing plugin can't take the mix down), presets, multitrack recording, real meters, per-route latency compensation, per-app processing, submixes and mix-minus, **virtual audio cables** (USB/IP, no custom driver, Secure Boot stays on), a routing matrix and patchbay, and a local API. ASIO is an optional module (below). Early, unreleased software: there's no installer yet. See [FEATURES.md](FEATURES.md) for exact status and [ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Phases
 
@@ -13,7 +13,7 @@ A lightweight Windows audio mixer and routing engine: a native replacement for V
 | 3 | Virtual audio cables (USB/IP) | ✅ Done (app trials continue) |
 | 4 | Routing matrix and visual patchbay | ✅ Done |
 | 5 | Advanced effects and VST3 | ✅ Done: chains, 20 built-in effects, sidechain and ducking, noise suppression, presets, live editors, latency compensation, VST3 hosting |
-| 6 | Voicemeeter feature parity | 🟡 **In progress**, 7 of 8 steps: multitrack recording, macro buttons, channel remapping, WASAPI exclusive, surround buses, ASIO (optional module), VBAN. Next: surround, ASIO, VBAN, virtual ASIO |
+| 6 | Voicemeeter feature parity | ✅ Done: multitrack recording, macro buttons, channel remapping, WASAPI exclusive, surround buses, ASIO (optional module), VBAN, virtual ASIO (feasibility prototype) |
 | 7 | Customisation and integrations (themes, profiles, MIDI, macro pad) | ⬜ Not started |
 | 8 | Optimisation, installer, release | ⬜ Not started |
 
@@ -100,6 +100,7 @@ tidepool-engine --record-from CABLE_ID SECONDS
 | `crates/plughost` | `tidepool-plugin.exe`: runs one VST3 plugin per process (scanning, processing, its window) |
 | `crates/vst3test` | A small VST3 plugin for tests (gain, latency, a window, switches that crash or hang it) |
 | `crates/asio` | Optional ASIO driver support (GPLv3, only with `--features asio`), with a built-in test driver |
+| `crates/asio-virtual` | Prototype "Tidepool Virtual ASIO" driver DLL for DAWs (GPLv3, part of the ASIO module; not installed) |
 | `crates/ui` | `tidepool.exe`: Slint interface (`ui/*.slint`) |
 | `tools/` | `measure.ps1` (resource measurement), `capture-window.ps1` (screenshot of one window) |
 
@@ -111,4 +112,4 @@ tidepool-engine --record-from CABLE_ID SECONDS
 
 Tidepool's own code: MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). The interface uses [Slint](https://slint.dev) under its royalty-free licence, which requires attribution (shown on Settings → About). Other dependencies: `windows` (MIT/Apache-2.0), `rtrb` (MIT/Apache-2.0), `serde`/`serde_json` (MIT/Apache-2.0), `realfft`/`rustfft` (MIT/Apache-2.0), `vst3` (VST3 bindings, MIT/Apache-2.0). VST is a registered trademark of Steinberg Media Technologies GmbH.
 
-**Optional ASIO module:** `crates/asio` is licensed under the GNU GPL version 3 only ([crates/asio/LICENSE](crates/asio/LICENSE)). It is not in default builds; `cargo build --release -p tidepool-engined --features asio` includes it, and a build that does is distributed under the GPLv3 as a whole. It uses no Steinberg SDK files. ASIO is a trademark and software of Steinberg Media Technologies GmbH. `crates/rnnoise` is RNNoise (© Xiph.Org Foundation, Jean-Marc Valin, Mozilla, Mark Borgerding) in the Rust port `nnnoiseless` (© Joe Neeman), under the BSD 3-Clause licence: its notice is in `crates/rnnoise/LICENSE` and on Settings → About, and must ship with any binary release.
+**Optional ASIO module:** `crates/asio` and `crates/asio-virtual` (the prototype virtual ASIO driver) are licensed under the GNU GPL version 3 only ([crates/asio/LICENSE](crates/asio/LICENSE)). Tidepool's programs don't include them by default; `cargo build --release -p tidepool-engined --features asio` includes it, and a build that does is distributed under the GPLv3 as a whole. It uses no Steinberg SDK files. ASIO is a trademark and software of Steinberg Media Technologies GmbH. `crates/rnnoise` is RNNoise (© Xiph.Org Foundation, Jean-Marc Valin, Mozilla, Mark Borgerding) in the Rust port `nnnoiseless` (© Joe Neeman), under the BSD 3-Clause licence: its notice is in `crates/rnnoise/LICENSE` and on Settings → About, and must ship with any binary release.

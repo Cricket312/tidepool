@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/dsp",
     "crates/asio",
+    "crates/asio-virtual",
     "crates/plugipc",
     "crates/plughost",
     "crates/proto",

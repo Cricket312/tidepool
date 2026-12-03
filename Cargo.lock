@@ -4220,6 +4220,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidepool-asio-virtual"
+version = "0.1.0"
+dependencies = [
+ "tidepool-asio",
+ "tidepool-plugipc",
+ "windows",
+]
+
+[[package]]
 name = "tidepool-dsp"
 version = "0.1.0"
 dependencies = [

@@ -142,6 +142,21 @@ A **USB Audio 2.0 high-speed** device (interface association, clock source, UAC2
 - **Clocking:** the server is the device's clock. The pacer completes each 1 ms packet in real time, like a real USB interface. The engine requests 1 ms timer resolution while the server runs (without it the pacer was up to 2–3 ms late). Cable audio meets the mixer through the same drift-compensating clock bridges as physical devices.
 - The engine side of a cable (`crates/engine/src/cables.rs`) survives engine rebuilds. The pacer never waits for the control side: during a rebuild, a packet carries silence.
 
+## Virtual ASIO and inserts: feasible in user mode (2026-12-03)
+
+Voicemeeter offers a virtual ASIO device that DAWs open, so a DAW's outputs become a mixer input and a mixer output its inputs ("inserts" route a strip through the DAW and back). The roadmap expected this to need a kernel driver (Plan B). **It doesn't:** an ASIO driver is an in-process COM DLL that the DAW loads into its own process. It runs in user mode, so it needs no driver signing, test mode, Secure Boot or Memory Integrity change.
+
+The prototype `crates/asio-virtual` (GPLv3, part of the optional ASIO module) is a complete ASIO driver DLL, "Tidepool Virtual ASIO": the ASIO interface, a COM class factory, `DllGetClassObject`, and `DllRegisterServer`/`DllUnregisterServer`. Audio uses the same shared-memory channel as the VST3 plugin host. Tidepool creates the channel and pushes a block each engine block; the driver copies it to the DAW's input buffers, hands Tidepool the outputs the DAW wrote for the previous switch, and calls the DAW's `bufferSwitch`. Tidepool's clock drives the DAW, so they never drift. Tested: a host loaded the built DLL with `LoadLibrary`, created the driver through its class factory (with its class id as the interface, as ASIO hosts do), and copied inputs to outputs. Every sample came back exactly one buffer later. Without Tidepool running, the driver refuses to start with a message.
+
+What a usable version still needs:
+- **Engine side**: a "virtual ASIO" strip source and bus output, creating the channel and pushing each block (with a prefill, like plugins, so a DAW that's a little late doesn't glitch), and the engine's rate and block size in the channel header instead of the prototype's fixed 48 kHz / 256.
+- **Registration**: an installer runs `regsvr32` on the DLL once. That writes HKCRCLSID and HKLMSOFTWAREASIO and needs admin rights; it hasn't been done on the dev machine.
+- **32-bit DAWs** need a 32-bit build of the DLL (the i686 target; on 32-bit Windows, ASIO methods use the `thiscall` convention).
+- **Inserts**: the same device with strip audio as the DAW's input and its output back into the strip. That adds one engine block plus the DAW's buffer.
+- **More than one DAW at a time**: one channel per client (a name per process).
+
+The ASIO module's licence (GPLv3) covers the driver too.
+
 ## Plan B (kept, not active)
 
 A SysVAD-based kernel driver, developed and tested only in a VM with test signing (the user installs a VM when asked; the host is Windows 11 Home, so there's no Hyper-V). Distributing it needs Microsoft signing, as described above. It would plug in behind the same cable interface (`CablePort`) as another transport.
