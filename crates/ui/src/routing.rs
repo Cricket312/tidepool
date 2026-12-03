@@ -553,6 +553,7 @@ fn output_key(o: &BusOutput) -> String {
         BusOutput::Cable { cable, first_channel } => format!("o:cable:{cable}:{first_channel}"),
         BusOutput::None => "o:none".into(),
         BusOutput::Asio { .. } => "o:asio".into(),
+        BusOutput::Vban { stream } => format!("o:vban:{stream}"),
     }
 }
 

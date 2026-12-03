@@ -5,6 +5,7 @@ use tidepool_dsp::{eq::default_bands, CompressorParams, EqBand, NoiseGateParams,
 
 use crate::macros::{MacroButton, MacroId, MAX_MACROS};
 use crate::surround::{BusLayout, SurroundPosition};
+use crate::vban::{check_address, check_name, VbanFormat, VbanIncoming, VbanOutgoing, VbanSettings, DEFAULT_PORT, MAX_STREAMS};
 use crate::effects::{Effect, EffectId, EffectKind, EffectType, PluginParams, PluginState, MAX_EFFECTS};
 use crate::presets::{self, ChainPreset, EffectPreset, KeyName, PresetEffect, PresetId, PresetLibrary, PresetRef, MAX_PRESETS};
 use crate::recording::{RecordFormat, RecordingConfig, MAX_TRACKS};
@@ -108,6 +109,8 @@ pub enum StripSource {
     },
     /// A built-in sine generator for testing routing and outputs.
     Tone { freq: f32, level_db: f32 },
+    /// An incoming VBAN stream (`vban.incoming`, by id) from the local network.
+    Vban { stream: u32 },
     /// Inputs of the ASIO driver chosen in the engine settings (`channels`
     /// counts its input channels from 0). Needs a build with ASIO support.
     Asio {
@@ -186,6 +189,8 @@ pub enum BusOutput {
         #[serde(default, skip_serializing_if = "is_auto_out")]
         channels: OutputChannels,
     },
+    /// An outgoing VBAN stream (`vban.outgoing`, by id) to the local network.
+    Vban { stream: u32 },
     /// Outputs of the engine's ASIO driver (`channels` counts its output
     /// channels; Auto: outputs 1-2).
     Asio {
@@ -742,6 +747,8 @@ pub struct MixerConfig {
     pub plugin_folders: Vec<String>,
     /// Macro buttons, in display order.
     pub macros: Vec<MacroButton>,
+    /// Network audio (VBAN). Off unless switched on.
+    pub vban: VbanSettings,
     /// Next id handed out to a new strip, bus or cable. Shared counter so
     /// ids are unique across all kinds.
     pub next_id: u32,
@@ -837,6 +844,13 @@ pub enum Command {
     SetMacro { button: MacroButton },
     RemoveMacro { id: MacroId },
     MoveMacro { id: MacroId, to_index: usize },
+    /// Network audio (VBAN): the master switch (nothing is sent or received
+    /// while it's off), and streams to and from the local network.
+    SetVbanEnabled { on: bool },
+    AddVbanIncoming { name: String, from: String, port: Option<u16> },
+    AddVbanOutgoing { name: String, to: String, port: Option<u16>, format: Option<VbanFormat> },
+    /// Either kind; strips and buses using it fall back to none.
+    RemoveVbanStream { id: u32 },
     AddBus { name: Option<String>, output: Option<BusOutput> },
     RemoveBus { bus: BusId },
     MoveBus { bus: BusId, to_index: usize },
@@ -893,6 +907,8 @@ impl Command {
                 | Command::SetBusSend { on: true, .. }
                 | Command::SetMixMinus { .. }
                 | Command::AddStrip { .. }
+                | Command::AddVbanIncoming { .. }
+                | Command::AddVbanOutgoing { .. }
         )
     }
 
@@ -910,6 +926,10 @@ impl Command {
                 | Command::SetBusOutput { .. }
                 | Command::SetBusExclusive { .. }
                 | Command::SetBusLayout { .. }
+                | Command::SetVbanEnabled { .. }
+                | Command::AddVbanIncoming { .. }
+                | Command::AddVbanOutgoing { .. }
+                | Command::RemoveVbanStream { .. }
                 | Command::SetEngine { .. }
                 | Command::AddCable { .. }
                 | Command::RemoveCable { .. }
@@ -982,6 +1002,7 @@ impl MixerConfig {
             recording: RecordingConfig::default(),
             plugin_folders: Vec::new(),
             macros: Vec::new(),
+            vban: VbanSettings::default(),
             next_id: 1,
         };
         c.apply(&Command::AddBus { name: Some("A1 Main".into()), output: Some(BusOutput::device(None)) }).ok();
@@ -1098,6 +1119,8 @@ impl MixerConfig {
             .chain(self.buses.iter().flat_map(|b| b.effects.iter().map(|e| e.id)))
             .chain(self.presets.ids())
             .chain(self.macros.iter().map(|m| m.id))
+            .chain(self.vban.incoming.iter().map(|s| s.id))
+            .chain(self.vban.outgoing.iter().map(|s| s.id))
             .max()
             .unwrap_or(0);
         self.next_id = self.next_id.max(max_id + 1);
@@ -1272,6 +1295,30 @@ impl MixerConfig {
                             "feedback loop: \"{}\" hears {cname}, and its audio reaches \"{}\", which plays into {cname}",
                             s.name, d.name
                         ));
+                    }
+                }
+            }
+        }
+        // VBAN through this PC: an outgoing loopback stream heard again by a
+        // strip whose audio reaches the bus that sends it.
+        for s in &self.strips {
+            let StripSource::Vban { stream } = s.source else { continue };
+            let Some(inc) = self.vban.incoming.iter().find(|i| i.id == stream) else { continue };
+            let local = |a: &str| a.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+            if !local(&inc.from) {
+                continue;
+            }
+            for (bi, b) in self.buses.iter().enumerate() {
+                if self.effective_route(s, b).is_none() {
+                    continue;
+                }
+                for di in self.reachable_buses(bi) {
+                    let d = &self.buses[di];
+                    let BusOutput::Vban { stream: out } = d.output else { continue };
+                    if let Some(o) = self.vban.outgoing.iter().find(|o| o.id == out) {
+                        if local(&o.to) && o.port == inc.port && o.name.eq_ignore_ascii_case(&inc.name) {
+                            return Some(format!("feedback loop: \"{}\" hears the VBAN stream \"{}\" that \"{}\" sends to this PC", s.name, inc.name, d.name));
+                        }
                     }
                 }
             }
@@ -1640,6 +1687,47 @@ impl MixerConfig {
                     return Err(format!("no macro button {id}"));
                 }
             }
+            SetVbanEnabled { on } => self.vban.enabled = on,
+            AddVbanIncoming { name, from, port } => {
+                if self.vban.incoming.len() >= MAX_STREAMS {
+                    return Err(format!("at most {MAX_STREAMS} incoming streams"));
+                }
+                let name = check_name(&name)?;
+                let from = check_address(&from)?.to_string();
+                let port = port.unwrap_or(DEFAULT_PORT).max(1);
+                if self.vban.incoming.iter().any(|s| s.name.eq_ignore_ascii_case(&name) && s.from == from && s.port == port) {
+                    return Err(format!("\"{name}\" from {from} is already there"));
+                }
+                let id = self.alloc_id();
+                self.vban.incoming.push(VbanIncoming { id, name, from, port });
+            }
+            AddVbanOutgoing { name, to, port, format } => {
+                if self.vban.outgoing.len() >= MAX_STREAMS {
+                    return Err(format!("at most {MAX_STREAMS} outgoing streams"));
+                }
+                let name = check_name(&name)?;
+                let to = check_address(&to)?.to_string();
+                let id = self.alloc_id();
+                self.vban.outgoing.push(VbanOutgoing { id, name, to, port: port.unwrap_or(DEFAULT_PORT).max(1), format: format.unwrap_or_default() });
+            }
+            RemoveVbanStream { id } => {
+                let before = self.vban.incoming.len() + self.vban.outgoing.len();
+                self.vban.incoming.retain(|s| s.id != id);
+                self.vban.outgoing.retain(|s| s.id != id);
+                if self.vban.incoming.len() + self.vban.outgoing.len() == before {
+                    return Err(format!("no VBAN stream {id}"));
+                }
+                for s in &mut self.strips {
+                    if s.source == (StripSource::Vban { stream: id }) {
+                        s.source = StripSource::None;
+                    }
+                }
+                for b in &mut self.buses {
+                    if b.output == (BusOutput::Vban { stream: id }) {
+                        b.output = BusOutput::None;
+                    }
+                }
+            }
             MoveMacro { id, to_index } => {
                 let from = self.macros.iter().position(|m| m.id == id).ok_or_else(|| format!("no macro button {id}"))?;
                 let m = self.macros.remove(from);
@@ -1880,6 +1968,11 @@ impl MixerConfig {
     /// channels the cable doesn't have.
     fn check_source(&self, source: &StripSource) -> Result<(), String> {
         check_source(source)?;
+        if let StripSource::Vban { stream } = source {
+            if !self.vban.incoming.iter().any(|s| s.id == *stream) {
+                return Err(format!("no incoming VBAN stream {stream}"));
+            }
+        }
         if let StripSource::Cable { cable, channels } = source {
             if let Some(c) = self.virtual_devices.cable(*cable) {
                 if !c.has_channels(*channels) {
@@ -1904,6 +1997,11 @@ impl MixerConfig {
 
     /// Refuse a cable channel pair the cable doesn't have.
     fn check_output(&self, output: &BusOutput) -> Result<(), String> {
+        if let BusOutput::Vban { stream } = output {
+            if !self.vban.outgoing.iter().any(|s| s.id == *stream) {
+                return Err(format!("no outgoing VBAN stream {stream}"));
+            }
+        }
         match output {
             BusOutput::Device { channels: OutputChannels::Map { left: 0, right: 0 }, .. } => return Err("pick at least one channel".into()),
             BusOutput::Device { channels: OutputChannels::Pair { first }, .. } if *first > 30 => return Err("a device has at most 32 channels".into()),
@@ -2757,5 +2855,36 @@ mod tests {
         let cable = c.virtual_devices.cables[0].clone();
         assert!(cable.has_channels(InputChannels::Mix { left: 0b01, right: 0b10 }));
         assert!(!cable.has_channels(InputChannels::Mix { left: 0b100, right: 0 }));
+    }
+
+    #[test]
+    fn vban_streams() {
+        use crate::vban::VbanFormat;
+        let mut c = MixerConfig::default_layout();
+        assert!(!c.vban.enabled, "off unless switched on");
+        let (s, a1, a2) = (c.strips[0].id, c.buses[0].id, c.buses[1].id);
+        assert!(c.apply(&Command::AddVbanIncoming { name: "Phone".into(), from: "8.8.8.8".into(), port: None }).is_err(), "internet addresses refused");
+        c.apply(&Command::AddVbanIncoming { name: "Phone".into(), from: "192.168.1.20".into(), port: None }).unwrap();
+        c.apply(&Command::AddVbanOutgoing { name: "Stream".into(), to: "127.0.0.1".into(), port: Some(6990), format: Some(VbanFormat::Float32) }).unwrap();
+        let (inc, out) = (c.vban.incoming[0].id, c.vban.outgoing[0].id);
+        assert_eq!(c.vban.incoming[0].port, 6980);
+        c.apply(&Command::SetStripSource { strip: s, source: StripSource::Vban { stream: inc } }).unwrap();
+        assert!(c.apply(&Command::SetStripSource { strip: s, source: StripSource::Vban { stream: 999 } }).is_err());
+        c.apply(&Command::SetBusOutput { bus: a2, output: BusOutput::Vban { stream: out } }).unwrap();
+        // A loop through this PC: a loopback stream heard by a strip that
+        // reaches the bus sending it.
+        c.apply(&Command::AddVbanIncoming { name: "Stream".into(), from: "127.0.0.1".into(), port: Some(6990) }).unwrap();
+        let back = c.vban.incoming[1].id;
+        let s2 = c.strips[1].id;
+        c.apply(&Command::SetStripSource { strip: s2, source: StripSource::Vban { stream: back } }).unwrap();
+        c.apply(&Command::SetRoute { strip: s2, bus: a1, on: true, level_db: None }).unwrap();
+        let err = c.apply(&Command::SetRoute { strip: s2, bus: a2, on: true, level_db: None }).unwrap_err();
+        assert!(err.contains("VBAN stream"), "{err}");
+        // Removing a stream: whatever used it falls back to none.
+        c.apply(&Command::RemoveVbanStream { id: inc }).unwrap();
+        assert_eq!(c.strip(s).unwrap().source, StripSource::None);
+        c.apply(&Command::RemoveVbanStream { id: out }).unwrap();
+        assert_eq!(c.bus(a2).unwrap().output, BusOutput::None);
+        assert!(c.apply(&Command::RemoveVbanStream { id: out }).is_err());
     }
 }

@@ -22,6 +22,7 @@ pub mod meters;
 pub mod mixer;
 pub mod plugins;
 pub mod rt;
+pub mod vban;
 
 
 #[cfg(windows)]

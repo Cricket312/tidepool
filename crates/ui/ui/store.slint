@@ -348,6 +348,23 @@ export global Store {
     callback strip-channels(int, int);
     callback bus-channels(int, int);
     callback bus-exclusive(int);               // bus id: switch exclusive mode
+    // Network audio (VBAN): off unless switched on; local network only.
+    in property <bool> vban-on;
+    in property <string> vban-note;
+    in property <[PresetRow]> vban-in-rows;      // id, name, what ("from 192.168.1.20:6980")
+    in property <[PresetRow]> vban-out-rows;
+    in property <string> vban-message;
+    in-out property <string> vban-in-name;
+    in-out property <string> vban-in-from;
+    in-out property <string> vban-in-port;
+    in-out property <string> vban-out-name;
+    in-out property <string> vban-out-to;
+    in-out property <string> vban-out-port;
+    in-out property <int> vban-out-format;
+    callback vban-toggle();
+    callback vban-add-in();
+    callback vban-add-out();
+    callback vban-remove(int);
     // ASIO (an optional GPLv3 module): the driver that clocks the engine.
     in property <bool> asio-built;
     in property <[string]> asio-items;          // "Off", then the drivers

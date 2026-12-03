@@ -164,6 +164,35 @@ component DeviceLine inherits Rectangle {
     }
 }
 
+// A one-line text box bound to a Store property.
+component Field inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    height: 30px;
+    border-radius: Theme.r-sm;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    if root.text == "" : Text { x: 8px; height: parent.height; text: root.placeholder; color: Theme.text-3; font-size: Theme.f-md; vertical-alignment: center; }
+    input := TextInput { x: 8px; width: parent.width - 16px; height: parent.height; text <=> root.text; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; single-line: true; }
+}
+
+// One VBAN stream in a list.
+component StreamLine inherits Rectangle {
+    in property <PresetRow> entry;
+    height: 34px;
+    border-radius: Theme.r-sm;
+    background: Theme.card-hover;
+    HorizontalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s1;
+        spacing: Theme.s2;
+        Text { text: root.entry.name; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; width: 160px; overflow: elide; }
+        Text { text: root.entry.what; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        GhostButton { label: "Remove"; min-width: 64px; height: 26px; clicked => { Store.vban-remove(root.entry.id); } }
+    }
+}
+
 // Left/right switches per device channel ("Custom…" channels).
 component ChanGrid inherits Card {
     VerticalLayout {
@@ -356,6 +385,43 @@ export component AudioPage inherits VerticalLayout {
                 }
             }
             Rectangle { height: Theme.s3; }
+            SectionTitle { text: "NETWORK AUDIO (VBAN)"; }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "Send and receive audio over the network"; color: Theme.text; font-size: Theme.f-lg; }
+                            Text { text: Store.vban-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        VerticalLayout { alignment: center; Switch { on: Store.vban-on; toggled => { Store.vban-toggle(); } } }
+                    }
+                    Text { text: "Incoming: pick one as an input's source above"; color: Theme.text-2; font-size: Theme.f-sm; }
+                    for r in Store.vban-in-rows : StreamLine { entry: r; }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Field { width: 150px; placeholder: "Stream name"; text <=> Store.vban-in-name; }
+                        Field { horizontal-stretch: 1; placeholder: "From (e.g. 192.168.1.20)"; text <=> Store.vban-in-from; }
+                        Field { width: 90px; placeholder: "Port 6980"; text <=> Store.vban-in-port; }
+                        GhostButton { label: "Add"; clicked => { Store.vban-add-in(); } }
+                    }
+                    Text { text: "Outgoing: pick one as an output's device above"; color: Theme.text-2; font-size: Theme.f-sm; }
+                    for r in Store.vban-out-rows : StreamLine { entry: r; }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Field { width: 150px; placeholder: "Stream name"; text <=> Store.vban-out-name; }
+                        Field { horizontal-stretch: 1; placeholder: "To (e.g. 192.168.1.20)"; text <=> Store.vban-out-to; }
+                        Field { width: 90px; placeholder: "Port 6980"; text <=> Store.vban-out-port; }
+                        Dropdown { width: 120px; items: ["16-bit", "24-bit", "32-bit float"]; current: Store.vban-out-format; selected(i) => { Store.vban-out-format = i; } }
+                        GhostButton { label: "Add"; clicked => { Store.vban-add-out(); } }
+                    }
+                    if Store.vban-message != "" : Text { text: Store.vban-message; color: Theme.warn; font-size: Theme.f-sm; wrap: word-wrap; }
+                }
+            }
             SectionTitle { text: "ENGINE"; }
             Card {
                 VerticalLayout {
@@ -593,7 +659,7 @@ export component SettingsPage inherits VerticalLayout {
                     padding: Theme.s3;
                     spacing: Theme.s2;
                     Text { text: "About"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
-                    Text { text: "Tidepool 0.1. Runs entirely locally: no accounts, telemetry or network access."; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
+                    Text { text: "Tidepool 0.1. Runs entirely locally: no accounts or telemetry, and no network access unless you switch on network audio (VBAN, local network only)."; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
                     AboutSlint { height: 120px; }
                     Text {
                         text: "Voice noise suppression: RNNoise, © 2005–2017 Xiph.Org Foundation, © 2007–2017 Jean-Marc Valin, © 2017 Mozilla, © 2003–2004 Mark Borgerding; Rust port nnnoiseless © 2020 Joe Neeman. BSD 3-Clause licence, provided \"as is\" without warranty.";

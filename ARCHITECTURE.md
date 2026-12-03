@@ -176,6 +176,13 @@ A plugin effect (`EffectKind::Plugin`: the .vst3 path, the effect's class id, it
 
 With `EngineSettings::asio` set, the clock thread runs from the driver: `create_buffers` asks for double buffers on every input and output (up to 32 each) and installs callbacks. ASIO callbacks carry no context, so they reach one process-wide `Signal` (one driver at a time, as with every ASIO host): `bufferSwitch(index)` stores the index and sets an event. The clock thread waits for it, reads the half that's ready for each input (converted to floats by sample type), feeds the strips that take ASIO inputs straight into the mixer (`StripInput::Direct`, no bridge), runs the mixer for one buffer, mixes the buses that play into ASIO outputs into the driver's channels (`bus_to_device`), writes that half and calls `outputReady`: all within one buffer period. Windows devices are secondary then, bridged as usual. A reset request from the driver, or no switch within 2 s, ends the clock and reports the stream as failed, so the server restarts the engine; any structural change in ASIO mode also restarts it (the routing is fixed when the clock starts).
 
+### Network audio (VBAN)
+
+`proto::vban` has the protocol (a 28-byte header: "VBAN", sample-rate index, samples per packet − 1, channels − 1, data type and codec, a 16-byte stream name, a frame counter; then interleaved samples, at most 1436 bytes) and the address rule (`check_address`: IPv4, private, link-local or loopback only). `engine::vban` runs the network side, never on the audio thread:
+- **Receiving**: one thread per UDP port in use (`spawn_receiver`), bound to all interfaces, or to the loopback address only when every stream on that port comes from this PC. A packet counts only if it's an uncompressed audio packet from the address and with the name one of the streams expects; its samples (8- to 32-bit, float, double; mono to both sides) go into that strip's clock bridge, which absorbs the sender's clock drift. Gaps in the frame counter count as lost packets; a sender at another rate is reported, not resampled.
+- **Sending**: a bus playing into a stream pushes its output (folded to stereo if surround) into a ring (`BusSink::Net`, dropped when full); one sender thread drains every ring each millisecond into packets of as many frames as fit (≤ 256) and sends them.
+- Every engine build restarts the VBAN threads with its own routes; with the switch off, VBAN strips and buses get a status saying so and no socket is opened. Each stream's status comes from its counters: receiving, waiting, silent for N seconds, wrong rate.
+
 ## Recording
 
 Settings are config (`MixerConfig::recording`: tracks, folder, format); starting and stopping are requests, so a recording is never "restored" by loading a config.

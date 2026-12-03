@@ -14,6 +14,7 @@ pub mod model;
 pub mod presets;
 pub mod recording;
 pub mod surround;
+pub mod vban;
 #[cfg(windows)]
 pub mod pipe;
 

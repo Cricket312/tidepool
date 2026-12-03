@@ -21,6 +21,8 @@ use tidepool_proto::model::{
 };
 
 use crate::bridge::{bridge, bridge_rates, BridgeConsumer, BridgeProducer, BridgeShared};
+use crate::vban;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use crate::cables::CablePort;
 use crate::delay::DelayLine;
 use crate::meters::MeterBank;
@@ -253,6 +255,16 @@ pub struct Engine {
     port_sigs: HashMap<u32, PortSig>,
     /// ASIO: what this build has and what the driver reports.
     asio: Arc<Mutex<Option<AsioStatus>>>,
+    /// VBAN network threads, and each VBAN stream's counters by status slot.
+    vban_threads: Vec<vban::NetThread>,
+    net: HashMap<u64, NetInfo>,
+}
+
+/// A VBAN stream's counters and who it talks to.
+struct NetInfo {
+    stats: Arc<vban::NetStats>,
+    incoming: bool,
+    peer: String,
 }
 
 /// Latency compensation per [strip][bus], frames, for strips whose effects
@@ -360,6 +372,8 @@ impl Engine {
             ports: HashMap::new(),
             port_sigs: HashMap::new(),
             asio: Arc::new(Mutex::new(asio_status_at_start(config))),
+            vban_threads: Vec::new(),
+            net: HashMap::new(),
         };
         let built = e.build(config, ports, defaults);
         let mixer = e.make_mixer(config, built.inputs, built.sinks);
@@ -471,7 +485,7 @@ impl Engine {
 
     fn input_key(s: &tidepool_proto::model::StripConfig, config: &MixerConfig, ports: &HashMap<u32, Arc<CablePort>>, defaults: &DefaultOverride) -> Option<InputKey> {
         match &s.source {
-            StripSource::Asio { .. } => None,
+            StripSource::Asio { .. } | StripSource::Vban { .. } => None,
             StripSource::Input { device_id, channels } => {
                 Some(InputKey::Device { dev: device_id.clone().or_else(|| defaults.capture.clone()), channels: *channels })
             }
@@ -523,9 +537,46 @@ impl Engine {
         let mut cable_buses: HashMap<u32, Vec<(u16, BridgeConsumer)>> = HashMap::new();
 
         let mut built = Built { inputs: Vec::new(), sinks: Vec::new(), strip_moves: Vec::new(), bus_moves: Vec::new(), main: None, asio_inputs: Vec::new(), asio_outputs: Vec::new() };
+        // VBAN: the previous build's network threads stop; this build's start below.
+        for t in self.vban_threads.drain(..) {
+            t.stop.store(true, Ordering::SeqCst);
+            self.retired.push(t.thread);
+        }
+        self.net.clear();
+        let mut vban_in: HashMap<u16, (Vec<vban::InRoute>, Vec<StatusSlot>)> = HashMap::new();
+        let mut vban_out: (Vec<vban::OutRoute>, Vec<StatusSlot>) = (Vec::new(), Vec::new());
         let asio_on = cfg!(feature = "asio") && config.engine.asio.is_some();
         let mut inputs = Vec::new();
         for (ni, s) in config.strips.iter().enumerate() {
+            if let StripSource::Vban { stream } = &s.source {
+                if let Some(old) = old_inputs.remove(&s.id) {
+                    self.retire_input(old);
+                }
+                let slot = self.base.new_slot(StreamStatus { name: s.name.clone(), ..Default::default() });
+                let inc = config.vban.incoming.iter().find(|i| i.id == *stream);
+                let mut bridge_shared = None;
+                match inc.filter(|_| config.vban.enabled) {
+                    Some(inc) => {
+                        let (prod, cons) = bridge_rates(sr, sr, sr as usize, margin_frames(sr), win::now_ns);
+                        bridge_shared = Some(prod.shared().clone());
+                        let stats = vban::NetStats::new();
+                        let from: Ipv4Addr = inc.from.parse().unwrap_or(Ipv4Addr::LOCALHOST);
+                        let e = vban_in.entry(inc.port).or_default();
+                        e.0.push(vban::InRoute { from, name: inc.name.clone(), prod, stats: stats.clone(), last_counter: None });
+                        e.1.push(slot);
+                        self.net.insert(slot.0, NetInfo { stats, incoming: true, peer: format!("\"{}\" from {}", inc.name, inc.from) });
+                        self.base.set_status(slot, |st| st.name = format!("{} ← VBAN \"{}\" from {}", s.name, inc.name, inc.from));
+                        built.inputs.push(StripInput::Bridge(cons));
+                    }
+                    None => {
+                        let why = if config.vban.enabled { "that VBAN stream is gone" } else { "network audio (VBAN) is off (Audio page)" };
+                        self.base.set_status(slot, |st| st.error = Some(why.into()));
+                        built.inputs.push(StripInput::None);
+                    }
+                }
+                inputs.push(InputStream { strip: s.id, key: None, slot, stop: None, thread: None, bridge: bridge_shared });
+                continue;
+            }
             let key = Self::input_key(s, config, ports, defaults);
             let has_stream = matches!(s.source, StripSource::Input { .. } | StripSource::Cable { .. } | StripSource::App { .. });
             if !has_stream {
@@ -626,6 +677,48 @@ impl Engine {
         let mut outputs = Vec::new();
         for (ni, b) in config.buses.iter().enumerate() {
             let is_main = main.as_ref().is_some_and(|(id, _)| *id == b.id);
+            // Outputs the engine feeds itself (VBAN, ASIO): a status each, no stream.
+            if let BusOutput::Vban { stream } = &b.output {
+                if let Some(old) = old_outputs.remove(&b.id) {
+                    self.retire_output(old);
+                }
+                let slot = self.base.new_slot(StreamStatus { name: b.name.clone(), ..Default::default() });
+                let out = config.vban.outgoing.iter().find(|o| o.id == *stream);
+                match out.filter(|_| config.vban.enabled) {
+                    Some(o) => {
+                        let (prod, cons) = RingBuffer::new(sr as usize);
+                        let stats = vban::NetStats::new();
+                        let to = SocketAddrV4::new(o.to.parse().unwrap_or(Ipv4Addr::LOCALHOST), o.port);
+                        vban_out.0.push(vban::OutRoute { to, name: o.name.clone(), format: o.format, ring: cons, stats: stats.clone() });
+                        vban_out.1.push(slot);
+                        self.net.insert(slot.0, NetInfo { stats, incoming: false, peer: format!("\"{}\" to {to}", o.name) });
+                        self.base.set_status(slot, |st| st.name = format!("{} → VBAN \"{}\" to {to}", b.name, o.name));
+                        built.sinks.push(BusSink::Net(prod));
+                    }
+                    None => {
+                        let why = if config.vban.enabled { "that VBAN stream is gone" } else { "network audio (VBAN) is off (Audio page)" };
+                        self.base.set_status(slot, |st| st.error = Some(why.into()));
+                        built.sinks.push(BusSink::None);
+                    }
+                }
+                outputs.push(OutputStream { bus: b.id, key: None, slot, stop: None, thread: None, bridge: None });
+                continue;
+            }
+            if let BusOutput::Asio { channels } = &b.output {
+                if let Some(old) = old_outputs.remove(&b.id) {
+                    self.retire_output(old);
+                }
+                let slot = self.base.new_slot(StreamStatus { name: format!("{} → ASIO", b.name), ok: asio_on, ..Default::default() });
+                if asio_on {
+                    built.asio_outputs.push((ni, *channels));
+                } else {
+                    let why = if cfg!(feature = "asio") { "no ASIO driver is chosen (Audio page)" } else { "this build has no ASIO support" };
+                    self.base.set_status(slot, |st| st.error = Some(why.into()));
+                }
+                built.sinks.push(BusSink::None);
+                outputs.push(OutputStream { bus: b.id, key: None, slot, stop: None, thread: None, bridge: None });
+                continue;
+            }
             let key = match &b.output {
                 BusOutput::Device { device_id, channels } => {
                     let dev = device_id.clone().or_else(|| defaults.render.clone());
@@ -633,12 +726,7 @@ impl Engine {
                     Some(if is_main { OutputKey::Main { dev, map, exclusive } } else { OutputKey::Device { dev, map, exclusive, channels: b.layout.channels() } })
                 }
                 BusOutput::Cable { cable, first_channel } => Some(OutputKey::Cable { cable: *cable, first_channel: *first_channel, channels: b.layout.channels() }),
-                BusOutput::Asio { channels } => {
-                    if asio_on {
-                        built.asio_outputs.push((ni, *channels));
-                    }
-                    None
-                }
+                BusOutput::Asio { .. } | BusOutput::Vban { .. } => None,
                 BusOutput::None => None,
             };
             let Some(key) = key else {
@@ -733,6 +821,27 @@ impl Engine {
                 }
             }
         }
+        // This build's VBAN threads (receivers per port, one sender).
+        for (port, (routes, slots)) in vban_in {
+            match vban::spawn_receiver(port, routes, sr) {
+                Ok(t) => self.vban_threads.push(t),
+                Err(e) => {
+                    for s in slots {
+                        self.base.set_status(s, |st| st.error = Some(format!("couldn't listen on UDP port {port}: {e}")));
+                    }
+                }
+            }
+        }
+        if !vban_out.0.is_empty() {
+            match vban::spawn_sender(vban_out.0, sr) {
+                Ok(t) => self.vban_threads.push(t),
+                Err(e) => {
+                    for s in vban_out.1 {
+                        self.base.set_status(s, |st| st.error = Some(format!("couldn't open a UDP socket: {e}")));
+                    }
+                }
+            }
+        }
         for (_, old) in old_outputs.drain() {
             self.retire_output(old);
         }
@@ -794,6 +903,10 @@ impl Engine {
     /// Stop all audio threads and wait for them.
     pub fn stop(&mut self) {
         self.base.stop.store(true, Ordering::SeqCst);
+        for t in self.vban_threads.drain(..) {
+            t.stop.store(true, Ordering::SeqCst);
+            self.retired.push(t.thread);
+        }
         for s in &self.inputs {
             if let Some(stop) = &s.stop {
                 stop.store(true, Ordering::SeqCst);
@@ -1085,6 +1198,9 @@ impl Engine {
         let table = self.base.status.lock().map(|t| t.clone()).unwrap_or_default();
         let entry = |slot: StatusSlot, bridge: &Option<Arc<BridgeShared>>| {
             let mut e = table.get(&slot.0).cloned().unwrap_or_default();
+            if let Some(n) = self.net.get(&slot.0) {
+                net_status(&mut e, n, self.base.sample_rate);
+            }
             if let Some(b) = bridge {
                 e.underruns = b.underruns.load(Ordering::Relaxed);
                 e.overruns = b.overruns.load(Ordering::Relaxed);
@@ -1397,6 +1513,30 @@ fn run_asio(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, plan: &AsioPlan) {
     }
     d.stop();
     set(&|s| s.running = None);
+}
+
+/// A VBAN stream's status from its counters: receiving or sending, waiting,
+/// or a sender at the wrong rate.
+fn net_status(e: &mut StreamStatus, n: &NetInfo, rate: u32) {
+    if e.error.is_some() && n.stats.packets.load(Ordering::Relaxed) == 0 {
+        return; // couldn't open its socket
+    }
+    let wrong = n.stats.wrong_rate.load(Ordering::Relaxed);
+    let idle = n.stats.idle_ms();
+    let (ok, error) = match (n.incoming, wrong, idle) {
+        (true, w, _) if w > 0 => (false, Some(format!("the sender runs at {} kHz: set it to {} kHz, like Tidepool", w as f32 / 1000.0, rate as f32 / 1000.0))),
+        (true, _, None) => (false, Some(format!("waiting for {}", n.peer))),
+        (false, _, None) => (false, Some(format!("nothing sent yet ({})", n.peer))),
+        (true, _, Some(ms)) if ms > 1500 => (false, Some(format!("nothing from {} for {} s", n.peer, ms / 1000))),
+        (false, _, Some(ms)) if ms > 1500 => (false, Some("not sending (no audio from the bus)".to_string())),
+        _ => (true, None),
+    };
+    e.ok = ok;
+    e.error = error;
+    let lost = n.stats.lost.load(Ordering::Relaxed);
+    if lost > 0 {
+        e.overruns = lost;
+    }
 }
 
 fn capture_thread(
@@ -2047,6 +2187,58 @@ mod asio_tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let st = e.status().asio.unwrap();
         assert!(st.error.unwrap().contains("isn't installed"));
+        e.stop();
+    }
+}
+
+#[cfg(test)]
+mod vban_tests {
+    use super::*;
+    use tidepool_proto::model::Command;
+    use tidepool_proto::vban::VbanFormat;
+
+    /// A tone strip into A2, A2 sent as VBAN to this PC, received by a
+    /// second strip: its meter shows the tone. Only the loopback address is
+    /// used (nothing reaches the network) and no audio device is opened.
+    #[test]
+    fn a_vban_stream_goes_round_through_the_engine() {
+        let port = 41_000 + (std::process::id() % 20_000) as u16;
+        let mut c = MixerConfig::default_layout();
+        let (s1, s2) = (c.strips[0].id, c.strips[1].id);
+        let (a1, a2) = (c.buses[0].id, c.buses[1].id);
+        c.apply(&Command::SetBusOutput { bus: a1, output: BusOutput::None }).unwrap();
+        c.apply(&Command::SetStripSource { strip: s1, source: StripSource::Tone { freq: 1000.0, level_db: -12.0 } }).unwrap();
+        c.apply(&Command::SetRoute { strip: s1, bus: a2, on: true, level_db: None }).unwrap();
+        c.apply(&Command::SetBusLimiter { bus: a2, on: false }).unwrap();
+        c.apply(&Command::AddVbanOutgoing { name: "Loop".into(), to: "127.0.0.1".into(), port: Some(port), format: Some(VbanFormat::Float32) }).unwrap();
+        c.apply(&Command::AddVbanIncoming { name: "Loop".into(), from: "127.0.0.1".into(), port: Some(port) }).unwrap();
+        let (out, inc) = (c.vban.outgoing[0].id, c.vban.incoming[0].id);
+        c.apply(&Command::SetBusOutput { bus: a2, output: BusOutput::Vban { stream: out } }).unwrap();
+        c.apply(&Command::SetStripSource { strip: s2, source: StripSource::Vban { stream: inc } }).unwrap();
+        c.apply(&Command::SetRoute { strip: s2, bus: a1, on: true, level_db: None }).unwrap();
+        // Off: no sockets, and the statuses say why.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut e = Engine::start(&c, tx, &HashMap::new(), &DefaultOverride::default());
+        let st = e.status();
+        assert!(st.inputs.iter().any(|i| i.error.as_deref().is_some_and(|m| m.contains("VBAN) is off"))), "{:?}", st.inputs);
+        e.stop();
+        // On.
+        c.apply(&Command::SetVbanEnabled { on: true }).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut e = Engine::start(&c, tx, &HashMap::new(), &DefaultOverride::default());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let mut peak = 0.0f32;
+        while std::time::Instant::now() < end && peak < 0.2 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let m = e.meters();
+            peak = m.strips.iter().find(|x| x.id == s2).map_or(0.0, |x| x.peak[0]);
+        }
+        let want = tidepool_dsp::db_to_lin(-12.0);
+        assert!((peak - want).abs() < 0.02, "the tone came back: {peak} vs {want}");
+        let st = e.status();
+        let vin = st.inputs.iter().find(|i| i.name.contains("VBAN")).unwrap();
+        let vout = st.outputs.iter().find(|o| o.name.contains("VBAN")).unwrap();
+        assert!(vin.ok && vout.ok, "{vin:?} {vout:?}");
         e.stop();
     }
 }

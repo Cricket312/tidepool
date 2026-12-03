@@ -69,6 +69,8 @@ pub enum BusSink {
     /// A surround bus into a secondary device or a cable: one bridge per
     /// channel pair (all fed the same way, so they stay sample-aligned).
     Pairs(Vec<BridgeProducer>),
+    /// A ring a network sender drains (VBAN): stereo, dropped when full.
+    Net(Producer<f32>),
 }
 
 struct StripRt {
@@ -928,6 +930,17 @@ impl Mixer {
                 BusSink::Bridge(p) => {
                     fold(buf, ch, &downmix_matrix(b.layout), mixdown);
                     p.push(mixdown);
+                }
+                BusSink::Net(p) => {
+                    let st: &[f32] = if ch == 2 {
+                        buf
+                    } else {
+                        fold(buf, ch, &downmix_matrix(b.layout), mixdown);
+                        mixdown
+                    };
+                    if let Ok(c) = p.write_chunk_uninit(st.len()) {
+                        c.fill_from_iter(st.iter().copied());
+                    }
                 }
                 BusSink::Pairs(ps) => {
                     for (p, prod) in ps.iter_mut().enumerate().take(ch / 2) {

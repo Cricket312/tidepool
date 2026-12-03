@@ -11,6 +11,7 @@ mod effects;
 mod fx_live;
 mod files;
 mod asio_ui;
+mod vban_ui;
 mod channels_ui;
 mod macros_ui;
 mod plugins_ui;
@@ -119,6 +120,8 @@ enum StripSourceChoice {
     App(String),
     /// The engine's ASIO driver's inputs.
     Asio,
+    /// An incoming VBAN stream (by id).
+    Vban(u32),
 }
 
 enum OutputChoice {
@@ -127,6 +130,7 @@ enum OutputChoice {
     Device(String),
     Cable(u32, u16),
     Asio,
+    Vban(u32),
 }
 
 impl App {
@@ -152,6 +156,7 @@ impl App {
     fn config_changed(&mut self) {
         self.refresh_presets();
         self.refresh_asio();
+        self.refresh_vban();
         self.refresh_plugins_ui();
         self.refresh_macros();
         self.refresh_record();
@@ -389,6 +394,11 @@ impl App {
         if let Some(a) = self.config.as_ref().and_then(|c| c.engine.asio.as_ref()) {
             v.push((format!("ASIO · {} inputs", a.driver), StripSourceChoice::Asio));
         }
+        if let Some(cfg) = self.config.as_ref() {
+            for s in &cfg.vban.incoming {
+                v.push((format!("VBAN · \"{}\" from {}", s.name, s.from), StripSourceChoice::Vban(s.id)));
+            }
+        }
         v
     }
 
@@ -408,6 +418,9 @@ impl App {
             }
             if let Some(a) = &cfg.engine.asio {
                 v.push((format!("ASIO · {} outputs", a.driver), OutputChoice::Asio));
+            }
+            for s in &cfg.vban.outgoing {
+                v.push((format!("VBAN · \"{}\" to {}:{}", s.name, s.to, s.port), OutputChoice::Vban(s.id)));
             }
         }
         v
@@ -458,6 +471,7 @@ impl App {
                         None,
                     ),
                     StripSource::Asio { channels } => (inputs.iter().position(|(_, c)| matches!(c, StripSourceChoice::Asio)).unwrap_or(0) as i32, Some(*channels), None),
+                    StripSource::Vban { stream } => (inputs.iter().position(|(_, c)| matches!(c, StripSourceChoice::Vban(x) if x == stream)).unwrap_or(0) as i32, None, None),
                 };
                 let choices: Vec<(String, Option<InputChannels>)> = match (&s.source, chans.is_some()) {
                     (StripSource::Asio { .. }, _) => asio_ui::input_choices(self.asio_channels(true)).into_iter().map(|(l, c)| (l, Some(c))).collect(),
@@ -466,7 +480,7 @@ impl App {
                 };
                 let ch_current = chans.map(|c| channels_ui::index_of(&choices, &c)).unwrap_or(-1);
                 // The engine reports a stream status for device, cable and app inputs, in strip order.
-                let has_stream = matches!(s.source, StripSource::Input { .. } | StripSource::Cable { .. } | StripSource::App { .. });
+                let has_stream = matches!(s.source, StripSource::Input { .. } | StripSource::Cable { .. } | StripSource::App { .. } | StripSource::Vban { .. });
                 let st = if has_stream { in_status.next() } else { None };
                 DevRow {
                     id: s.id as i32,
@@ -500,6 +514,7 @@ impl App {
                         outputs.iter().position(|(_, o)| matches!(o, OutputChoice::Cable(x, f) if x == cable && f == first_channel)).unwrap_or(0) as i32
                     }
                     BusOutput::Asio { .. } => outputs.iter().position(|(_, o)| matches!(o, OutputChoice::Asio)).unwrap_or(0) as i32,
+                    BusOutput::Vban { stream } => outputs.iter().position(|(_, o)| matches!(o, OutputChoice::Vban(x) if x == stream)).unwrap_or(0) as i32,
                 };
                 let st = if matches!(b.output, BusOutput::None) { None } else { out_status.next() };
                 let (ch_items, ch_current) = match &b.output {
@@ -1356,6 +1371,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 StripSourceChoice::Cable(c, f) => StripSource::Cable { cable: *c, channels: view::pair_channels(*f) },
                 StripSourceChoice::App(p) => StripSource::App { process: p.clone() },
                 StripSourceChoice::Asio => StripSource::Asio { channels: InputChannels::Auto },
+                StripSourceChoice::Vban(id) => StripSource::Vban { stream: *id },
             };
             a.cmd(Command::SetStripSource { strip: id as u32, source });
         });
@@ -1404,6 +1420,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     OutputChoice::Device(d) => BusOutput::device(Some(d.clone())),
                     OutputChoice::Cable(c, f) => BusOutput::Cable { cable: *c, first_channel: *f },
                     OutputChoice::Asio => BusOutput::Asio { channels: OutputChannels::Auto },
+                    OutputChoice::Vban(id) => BusOutput::Vban { stream: *id },
                 };
                 a.cmd(Command::SetBusOutput { bus: id as u32, output });
             }
@@ -1653,6 +1670,7 @@ fn main() -> Result<(), slint::PlatformError> {
     macros_ui::connect(&store);
     channels_ui::connect(&store);
     asio_ui::connect(&store);
+    vban_ui::connect(&store);
     fx_live::connect(&store);
     record_ui::connect(&store);
     store.on_page_changed(|p| {
