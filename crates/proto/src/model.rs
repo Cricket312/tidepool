@@ -596,6 +596,10 @@ pub struct BusConfig {
     /// whose effects add less delay are delayed to match the slowest.
     #[serde(default, skip_serializing_if = "is_false")]
     pub align_inputs: bool,
+    /// Play into the device in exclusive mode: lower latency, but no other
+    /// app can use the device meanwhile (device outputs only).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exclusive: bool,
 }
 
 impl Default for BusConfig {
@@ -616,6 +620,7 @@ impl Default for BusConfig {
             delay_ms: 0.0,
             mono: false,
             align_inputs: false,
+            exclusive: false,
         }
     }
 }
@@ -806,6 +811,8 @@ pub enum Command {
     SetBusFader { bus: BusId, db: f32 },
     SetBusMute { bus: BusId, on: bool },
     SetBusLimiter { bus: BusId, on: bool },
+    /// Exclusive mode for a bus that plays into a device (reopens it).
+    SetBusExclusive { bus: BusId, on: bool },
     SetEngine { settings: EngineSettings },
     /// Latency compensation for one strip-to-bus route (0..=500 ms).
     SetRouteDelay { strip: StripId, bus: BusId, ms: f32 },
@@ -862,6 +869,7 @@ impl Command {
                 | Command::RemoveBus { .. }
                 | Command::MoveBus { .. }
                 | Command::SetBusOutput { .. }
+                | Command::SetBusExclusive { .. }
                 | Command::SetEngine { .. }
                 | Command::AddCable { .. }
                 | Command::RemoveCable { .. }
@@ -1686,6 +1694,7 @@ impl MixerConfig {
             SetBusFader { bus, db } => self.bus_mut(bus)?.fader_db = clamp_finite(db, FADER_OFF_DB, FADER_MAX_DB),
             SetBusMute { bus, on } => self.bus_mut(bus)?.mute = on,
             SetBusLimiter { bus, on } => self.bus_mut(bus)?.limiter = on,
+            SetBusExclusive { bus, on } => self.bus_mut(bus)?.exclusive = on,
             SetEngine { settings } => {
                 self.engine = settings;
                 self.sanitize();

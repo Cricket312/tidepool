@@ -452,6 +452,8 @@ impl App {
                     current,
                     channel_items: ModelRc::new(VecModel::from(choices.into_iter().map(|(n, _)| SharedString::from(n)).collect::<Vec<_>>())),
                     channel_current: ch_current,
+                    can_exclusive: false,
+                    exclusive: false,
                     status: st
                         .map(|st| st.error.clone().unwrap_or_else(|| format!("{:.1} ms latency", st.latency_ms)))
                         .unwrap_or_else(|| "Off".into())
@@ -491,11 +493,16 @@ impl App {
                     current,
                     channel_items: ModelRc::new(VecModel::from(ch_items)),
                     channel_current: ch_current,
+                    can_exclusive: matches!(b.output, BusOutput::Device { .. }),
+                    exclusive: b.exclusive,
                     status: st
                         .map(|st| {
                             st.error
                                 .clone()
-                                .unwrap_or_else(|| format!("{:.1} ms{}", st.latency_ms, if st.clock_master { " · clock" } else { "" }))
+                                .unwrap_or_else(|| {
+                                    let ex = st.exclusive.as_ref().map(|f| format!(" · exclusive, {f}")).unwrap_or_default();
+                                    format!("{:.1} ms{}{ex}", st.latency_ms, if st.clock_master { " · clock" } else { "" })
+                                })
                         })
                         .unwrap_or_else(|| "Off".into())
                         .into(),
@@ -1331,6 +1338,13 @@ fn main() -> Result<(), slint::PlatformError> {
                     a.refresh_chan_edit();
                 }
                 None => {}
+            }
+        });
+    });
+    store.on_bus_exclusive(|id| {
+        with_app(|a| {
+            if let Some(on) = a.config.as_ref().and_then(|c| c.bus(id as u32)).map(|b| !b.exclusive) {
+                a.cmd(Command::SetBusExclusive { bus: id as u32, on });
             }
         });
     });

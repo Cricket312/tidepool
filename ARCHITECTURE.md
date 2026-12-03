@@ -73,7 +73,7 @@ Each stream reports its underruns, overruns and current cushion (`bridge_ms`, in
 
 Channels: an input strip turns the device's frames into stereo by its `InputChannels` (one channel, a pair, or bit masks summed per side; `map_to_stereo`); a bus writes its stereo into the device's channels by its `OutputChannels` (the first pair, any pair, or bit masks per side, a channel in both getting the mono mix; `stereo_to_device_map`), with every other channel silent. Two buses on different channels of one device are two shared-mode streams, which Windows mixes, so they don't disturb each other.
 
-Event-driven shared mode throughout. Exclusive mode (lower output latency, but other apps can't use the device) and ASIO are planned.
+Event-driven shared mode throughout. An output bus can ask for exclusive mode instead (`BusConfig::exclusive`): `open_exclusive` asks the device which format it takes at the engine rate (`IsFormatSupported` in exclusive mode: float32, 32-bit, 24 in 32, packed 24, 16-bit; all channels, then stereo), opens it event-driven at its shortest period (at least 3 ms; when the driver reports `AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED`, at the period that fits its buffer), and the render loops mix into a float buffer and convert it into the device's format (`write_samples`, clipped). In exclusive event mode the device takes a whole buffer every period, so an empty buffer there isn't counted as a glitch. ASIO is planned.
 
 ## Control side and state sync
 

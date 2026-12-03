@@ -9,6 +9,7 @@
 //!   tidepool-engine --list-devices            print audio endpoints and exit
 //!   tidepool-engine --list-sessions           print app audio sessions and exit
 //!   tidepool-engine --probe-input [DEVICE_ID] capture 2 s from a device and report levels
+//!   tidepool-engine --probe-exclusive [DEVICE_ID]  formats a playback device takes in exclusive mode (queries only)
 //!   tidepool-engine --monitor [SECONDS]       connect to a running engine, print meters
 //!   tidepool-engine --stats [SECONDS]         average CPU / DSP load of a running engine
 //!   tidepool-engine --send JSON [JSON...]     send requests to a running engine, print replies
@@ -56,7 +57,7 @@ fn attach_parent_console() {
     }
 }
 
-const CLI_FLAGS: [&str; 13] = ["--dump-endpoint", "--measure-routes", "--play-into", "--record-from", "--set-default", "--probe-output", "--list-devices", "--list-sessions", "--probe-input", "--monitor", "--stats", "--send", "--measure-latency"];
+const CLI_FLAGS: [&str; 14] = ["--dump-endpoint", "--probe-exclusive", "--measure-routes", "--play-into", "--record-from", "--set-default", "--probe-output", "--list-devices", "--list-sessions", "--probe-input", "--monitor", "--stats", "--send", "--measure-latency"];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -77,6 +78,7 @@ fn main() {
             "--list-sessions" => return list_sessions(),
             "--probe-input" => return probe_input(args.get(i + 1).cloned()),
             "--set-default" => return set_default(args.get(i + 1).cloned()),
+            "--probe-exclusive" => return probe_exclusive(args.get(i + 1).cloned()),
             "--probe-output" => return probe_output(args.get(i + 1).cloned(), args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(48_000)),
             "--monitor" => return client::monitor(args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(5)),
             "--stats" => return client::stats(args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(10)),
@@ -181,6 +183,30 @@ fn probe_output(id: Option<String>, rate: u32) {
     println!("render stream options on {} at {rate} Hz (silent: nothing is started):", devices::friendly_name(&dev));
     for line in tidepool_engine::win::stream::probe_render_formats(&dev, rate) {
         println!("  {line}");
+    }
+}
+
+/// Which format a playback device would take in exclusive mode at each
+/// common rate, and its periods. Queries only: nothing is opened or played.
+fn probe_exclusive(id: Option<String>) {
+    use windows::Win32::Media::Audio::IAudioClient;
+    use windows::Win32::System::Com::CLSCTX_ALL;
+    let _com = ComGuard::init().expect("COM");
+    let en = devices::enumerator().expect("device enumerator");
+    let dev = devices::find(&en, Flow::Render, id.as_deref()).expect("find device");
+    println!("exclusive mode on {} (queries only: nothing is opened):", devices::friendly_name(&dev));
+    unsafe {
+        let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).expect("activate");
+        let (mut def, mut min) = (0i64, 0i64);
+        if client.GetDevicePeriod(Some(&mut def), Some(&mut min)).is_ok() {
+            println!("  periods: default {:.2} ms, shortest {:.2} ms", def as f64 / 10_000.0, min as f64 / 10_000.0);
+        }
+        for rate in [44_100, 48_000, 96_000] {
+            match tidepool_engine::win::stream::exclusive_format(&client, rate) {
+                Some((f, ch, _)) => println!("  {rate} Hz: {}, {ch} channels", f.label()),
+                None => println!("  {rate} Hz: not available"),
+            }
+        }
     }
 }
 

@@ -157,6 +157,10 @@ pub struct StreamStatus {
     /// device delivers irregularly; see bridge.rs).
     #[serde(default)]
     pub bridge_ms: f32,
+    /// Running in exclusive mode, and the device's sample format then
+    /// ("24-bit"...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]

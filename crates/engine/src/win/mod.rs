@@ -101,11 +101,13 @@ pub fn describe(e: &windows::core::Error) -> String {
     let code = e.code().0 as u32;
     let hint = match code {
         0x8889_0008 => "the device rejected its own format. On audio interfaces this usually means its playback and recording sides are set to different sample rates in Windows Sound settings; set both to the same rate",
-        0x8889_000A => "another app is using the device in exclusive mode",
+        0x8889_000A => "another app is using the device in exclusive mode (or, for an exclusive output, other apps are playing through it)",
         0x8889_0004 => "the device was unplugged or disabled",
         0x8889_0001 => "the device isn't initialised (driver problem)",
         0x8889_0006 => "the requested buffer size isn't supported",
-        0x8889_000E => "the Windows audio service isn't running",
+        0x8889_000E => "exclusive mode is switched off for this device (Windows Sound settings → the device → Properties → Advanced → \"Allow applications to take exclusive control\")",
+        0x8889_0010 => "the Windows audio service isn't running",
+        0x8889_0020 => "the device rejected its own period (driver problem)",
         0x8007_0005 => "access denied (check Windows microphone privacy settings)",
         _ => return format!("{e}"),
     };

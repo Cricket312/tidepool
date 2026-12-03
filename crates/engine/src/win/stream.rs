@@ -6,17 +6,21 @@
 //!    period (aligned to the device's fundamental period).
 //! 2. Otherwise: request float32 stereo at the engine rate and let Windows
 //!    convert (AUTOCONVERTPCM + SRC_DEFAULT_QUALITY) at the default period.
+//!
+//! Exclusive mode (outputs that ask for it): the device alone, at the engine
+//! rate, in the first format it accepts (float, 32-, 24- or 16-bit), at its
+//! shortest period; samples are converted on the way out.
 
 use std::ptr;
 
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
-    IAudioClient, IAudioClient3, IMMDevice, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    IAudioClient, IAudioClient3, IMMDevice, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
     WAVEFORMATEXTENSIBLE_0,
 };
-use windows::Win32::Media::KernelStreaming::{SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT, WAVE_FORMAT_EXTENSIBLE};
+use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT, WAVE_FORMAT_EXTENSIBLE};
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
 use windows::Win32::System::Com::{CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
@@ -48,7 +52,160 @@ pub struct Stream {
     pub latency_ms: f32,
     pub low_latency: bool,
     pub converted: bool,
+    /// Exclusive mode, and the device's sample format then (shared streams
+    /// are always float32).
+    pub exclusive: Option<SampleFormat>,
 }
+
+/// Sample formats an exclusive-mode device may want, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleFormat {
+    F32,
+    I32,
+    /// 24 valid bits in a 32-bit container.
+    I24In32,
+    /// Packed 3-byte samples.
+    I24,
+    I16,
+}
+
+impl SampleFormat {
+    pub const ALL: [SampleFormat; 5] = [SampleFormat::F32, SampleFormat::I32, SampleFormat::I24In32, SampleFormat::I24, SampleFormat::I16];
+
+    /// Bytes per sample.
+    pub fn bytes(self) -> usize {
+        match self {
+            SampleFormat::F32 | SampleFormat::I32 | SampleFormat::I24In32 => 4,
+            SampleFormat::I24 => 3,
+            SampleFormat::I16 => 2,
+        }
+    }
+
+    fn valid_bits(self) -> u16 {
+        match self {
+            SampleFormat::F32 | SampleFormat::I32 => 32,
+            SampleFormat::I24In32 | SampleFormat::I24 => 24,
+            SampleFormat::I16 => 16,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SampleFormat::F32 => "32-bit float",
+            SampleFormat::I32 => "32-bit",
+            SampleFormat::I24In32 | SampleFormat::I24 => "24-bit",
+            SampleFormat::I16 => "16-bit",
+        }
+    }
+
+    /// The format block for `channels` at `rate` (speaker `mask`).
+    pub fn wave_format(self, rate: u32, channels: u16, mask: u32) -> WAVEFORMATEXTENSIBLE {
+        let block = self.bytes() as u16 * channels;
+        WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_EXTENSIBLE as u16,
+                nChannels: channels,
+                nSamplesPerSec: rate,
+                nAvgBytesPerSec: rate * block as u32,
+                nBlockAlign: block,
+                wBitsPerSample: self.bytes() as u16 * 8,
+                cbSize: 22,
+            },
+            Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: self.valid_bits() },
+            dwChannelMask: mask,
+            SubFormat: if self == SampleFormat::F32 { KSDATAFORMAT_SUBTYPE_IEEE_FLOAT } else { KSDATAFORMAT_SUBTYPE_PCM },
+        }
+    }
+}
+
+/// Float samples (-1..1) into a device buffer of `fmt` (little-endian),
+/// clipped. `dst` holds `src.len() * fmt.bytes()` bytes.
+pub fn write_samples(src: &[f32], dst: &mut [u8], fmt: SampleFormat) {
+    let clip = |x: f32| if x.is_nan() { 0.0 } else { x.clamp(-1.0, 1.0) };
+    match fmt {
+        SampleFormat::F32 => {
+            for (d, s) in dst.chunks_exact_mut(4).zip(src) {
+                d.copy_from_slice(&s.to_le_bytes());
+            }
+        }
+        SampleFormat::I32 => {
+            for (d, s) in dst.chunks_exact_mut(4).zip(src) {
+                d.copy_from_slice(&((clip(*s) as f64 * 2_147_483_647.0).round() as i32).to_le_bytes());
+            }
+        }
+        SampleFormat::I24In32 => {
+            for (d, s) in dst.chunks_exact_mut(4).zip(src) {
+                let v = (clip(*s) * 8_388_607.0).round() as i32;
+                d.copy_from_slice(&(v << 8).to_le_bytes());
+            }
+        }
+        SampleFormat::I24 => {
+            for (d, s) in dst.chunks_exact_mut(3).zip(src) {
+                let v = (clip(*s) * 8_388_607.0).round() as i32;
+                d.copy_from_slice(&v.to_le_bytes()[..3]);
+            }
+        }
+        SampleFormat::I16 => {
+            for (d, s) in dst.chunks_exact_mut(2).zip(src) {
+                d.copy_from_slice(&((clip(*s) * 32_767.0).round() as i16).to_le_bytes());
+            }
+        }
+    }
+}
+
+/// The first format the device takes in exclusive mode at `rate`: all its
+/// channels first, then stereo. A query only: nothing is opened.
+pub unsafe fn exclusive_format(client: &IAudioClient, rate: u32) -> Option<(SampleFormat, u16, u32)> {
+    let mix = client.GetMixFormat().ok()?;
+    let m: WAVEFORMATEX = ptr::read_unaligned(mix);
+    let mask = channel_mask(mix);
+    CoTaskMemFree(Some(mix as _));
+    let mut layouts = vec![(m.nChannels.max(1), mask)];
+    if m.nChannels != 2 {
+        layouts.push((2, SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT));
+    }
+    for (ch, mask) in layouts {
+        for f in SampleFormat::ALL {
+            let w = f.wave_format(rate, ch, mask);
+            if client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w.Format, None) == windows::Win32::Foundation::S_OK {
+                return Some((f, ch, mask));
+            }
+        }
+    }
+    None
+}
+
+/// Open `dev` in exclusive mode at `rate` (event-driven, its shortest
+/// period, at least 3 ms).
+pub fn open_exclusive(dev: &IMMDevice, rate: u32) -> Result<Stream> {
+    unsafe {
+        let mut client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+        let Some((fmt, ch, mask)) = exclusive_format(&client, rate) else {
+            return Err(windows::core::Error::new(windows::core::HRESULT(0x8000_4005_u32 as i32), format!("the device can't run exclusively at {} kHz (in any format)", rate as f32 / 1000.0)));
+        };
+        let w = fmt.wave_format(rate, ch, mask);
+        let (mut def, mut min) = (0i64, 0i64);
+        client.GetDevicePeriod(Some(&mut def), Some(&mut min))?;
+        let mut period = min.max(30_000);
+        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+        if let Err(e) = client.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, flags, period, period, &w.Format, None) {
+            if e.code() != AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED {
+                return Err(e);
+            }
+            // The period that fits the device's buffer alignment.
+            let frames = client.GetBufferSize()? as i64;
+            period = (10_000_000 * frames + rate as i64 / 2) / rate as i64;
+            client = dev.Activate(CLSCTX_ALL, None)?;
+            client.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, flags, period, period, &w.Format, None)?;
+        }
+        let frames = ((period as u64 * rate as u64) / 10_000_000) as u32;
+        let mut s = finish(client, ch as usize, rate, Some(frames), false)?;
+        s.exclusive = Some(fmt);
+        s.low_latency = true;
+        Ok(s)
+    }
+}
+
 
 pub(crate) unsafe fn is_float32(fmt: *const WAVEFORMATEX) -> bool {
     let f: WAVEFORMATEX = ptr::read_unaligned(fmt);
@@ -238,6 +395,7 @@ pub(crate) unsafe fn finish(
         latency_ms: latency_hns as f32 / 10_000.0 + period_frames as f32 * 1000.0 / sample_rate as f32,
         low_latency: low_latency_period.is_some(),
         converted,
+        exclusive: None,
     })
 }
 
@@ -457,6 +615,35 @@ mod map_tests {
         assert!(out.iter().zip([0.3, 0.3, 1.1, 1.1]).all(|(a, b)| (a - b).abs() < 1e-6), "{out:?}");
         map_to_stereo(&src, 4, InputChannels::Mix { left: 0b0100, right: 0b1001 }, &mut out);
         assert!(out.iter().zip([0.3, 0.5, 0.7, 1.3]).all(|(a, b)| (a - b).abs() < 1e-6), "{out:?}");
+    }
+
+    #[test]
+    fn exclusive_sample_formats() {
+        let src = [0.0f32, 1.0, -1.0, 0.5, 2.0, f32::NAN];
+        let mut b = vec![0u8; src.len() * 2];
+        write_samples(&src, &mut b, SampleFormat::I16);
+        let v: Vec<i16> = b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!(v, [0, 32767, -32767, 16384, 32767, 0], "clipped, NaN silent");
+        let mut b = vec![0u8; src.len() * 3];
+        write_samples(&src, &mut b, SampleFormat::I24);
+        let v: Vec<i32> = b.chunks_exact(3).map(|c| i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8).collect();
+        assert_eq!(v, [0, 8_388_607, -8_388_607, 4_194_304, 8_388_607, 0]);
+        let mut b = vec![0u8; src.len() * 4];
+        write_samples(&src, &mut b, SampleFormat::I24In32);
+        let v: Vec<i32> = b.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        assert_eq!(v[1], 8_388_607 << 8, "24 bits at the top of the container");
+        assert_eq!(v[0] & 0xFF, 0);
+        write_samples(&src, &mut b, SampleFormat::I32);
+        let v: Vec<i32> = b.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        assert_eq!((v[1], v[2]), (i32::MAX, -i32::MAX));
+        write_samples(&src[..4], &mut b[..16], SampleFormat::F32);
+        assert_eq!(f32::from_le_bytes([b[12], b[13], b[14], b[15]]), 0.5);
+        let w = SampleFormat::I24.wave_format(48_000, 2, 3);
+        let fmt = w.Format;
+        assert_eq!((fmt.nBlockAlign, fmt.wBitsPerSample, fmt.nAvgBytesPerSec), (6, 24, 288_000));
+        assert_eq!(unsafe { w.Samples.wValidBitsPerSample }, 24);
+        let w = SampleFormat::I24In32.wave_format(96_000, 8, 0x63F);
+        assert_eq!((w.Format.nBlockAlign, w.Format.wBitsPerSample, unsafe { w.Samples.wValidBitsPerSample }), (32, 32, 24));
     }
 
     #[test]

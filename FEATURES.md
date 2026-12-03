@@ -21,7 +21,7 @@ Status values: Not started · In development · Experimental · Implemented · T
 | Round-trip latency tool | Tested | `--measure-latency OUT IN CH --yes`. Plays quiet clicks, so it isn't run on real devices without the user's OK; it's silent cable to cable |
 | One-way route latency tool (silent) | Tested | `--measure-routes [--uac2]`: headphones, microphone and every cable path (PERFORMANCE.md) |
 | Output latency: Low (default) / Standard queue | Tested | Low = 1 period + 2 ms queued: headphones 16.0 → 11.0 ms. 0 output glitches in the 30-minute stability run, including full-CPU stress (TESTING.md) |
-| WASAPI exclusive mode | Not started | Phase 6 option |
+| WASAPI exclusive mode for outputs | Implemented | Audio page: "Exclusive" on a bus that plays into a device. Tidepool then has the device alone (other apps can't play through it meanwhile) at its shortest period (about 3 ms on the dev machine's devices) in the first format it accepts at the engine rate (float, 32-, 24- or 16-bit). Format negotiation tested against the real devices with queries only (`tidepool-engine --probe-exclusive`); not yet run on a device, which waits for the user's OK |
 | ASIO | Not started | Phase 6 (preferred for physical interfaces) |
 | Per-app strips | Tested | Strip source "App": process loopback of one app and its children, wherever it plays, tracked across app restarts (verified live). 55 ms in; Tidepool refuses to capture itself. Apps page → + Strip |
 | App device choice ("Plays to") | Tested | Apps page dropdown, through Windows' own per-app device setting, with permission. Verified by the user with Firefox |

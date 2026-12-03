@@ -134,8 +134,8 @@ enum InputKey {
 
 #[derive(Clone, Debug, PartialEq)]
 enum OutputKey {
-    Main { dev: Option<String>, map: OutputChannels },
-    Device { dev: Option<String>, map: OutputChannels },
+    Main { dev: Option<String>, map: OutputChannels, exclusive: bool },
+    Device { dev: Option<String>, map: OutputChannels, exclusive: bool },
     Cable { cable: u32, first_channel: u16 },
 }
 
@@ -276,7 +276,7 @@ struct Built {
     sinks: Vec<BusSink>,
     strip_moves: Vec<(usize, usize)>,
     bus_moves: Vec<(usize, usize)>,
-    main: Option<(Option<String>, String, StatusSlot, OutputChannels)>,
+    main: Option<(Option<String>, String, StatusSlot, OutputChannels, bool)>,
 }
 
 impl Engine {
@@ -381,7 +381,7 @@ impl Engine {
     fn main_key(config: &MixerConfig, defaults: &DefaultOverride) -> Option<(u32, OutputKey)> {
         config.buses.iter().find_map(|b| match &b.output {
             BusOutput::Device { device_id, channels } => {
-                Some((b.id, OutputKey::Main { dev: device_id.clone().or_else(|| defaults.render.clone()), map: *channels }))
+                Some((b.id, OutputKey::Main { dev: device_id.clone().or_else(|| defaults.render.clone()), map: *channels, exclusive: b.exclusive }))
             }
             _ => None,
         })
@@ -577,8 +577,8 @@ impl Engine {
             let key = match &b.output {
                 BusOutput::Device { device_id, channels } => {
                     let dev = device_id.clone().or_else(|| defaults.render.clone());
-                    let map = *channels;
-                    Some(if is_main { OutputKey::Main { dev, map } } else { OutputKey::Device { dev, map } })
+                    let (map, exclusive) = (*channels, b.exclusive);
+                    Some(if is_main { OutputKey::Main { dev, map, exclusive } } else { OutputKey::Device { dev, map, exclusive } })
                 }
                 BusOutput::Cable { cable, first_channel } => Some(OutputKey::Cable { cable: *cable, first_channel: *first_channel }),
                 BusOutput::None => None,
@@ -616,19 +616,19 @@ impl Engine {
             }
             let status = StreamStatus { name: b.name.clone(), clock_master: is_main, ..Default::default() };
             match key.clone() {
-                OutputKey::Main { dev, map } => {
+                OutputKey::Main { dev, map, exclusive } => {
                     let slot = self.base.new_slot(status);
-                    built.main = Some((dev, b.name.clone(), slot, map));
+                    built.main = Some((dev, b.name.clone(), slot, map, exclusive));
                     built.sinks.push(BusSink::Main);
                     outputs.push(OutputStream { bus: b.id, key: Some(key), slot, stop: None, thread: None, bridge: None });
                 }
-                OutputKey::Device { dev, map } => {
+                OutputKey::Device { dev, map, exclusive } => {
                     let sh = self.base.for_stream();
                     let slot = sh.new_slot(status);
                     let (prod, cons) = bridge(sr, sr as usize, margin_frames(sr), win::now_ns);
                     let br = prod.shared().clone();
                     let (stop, name) = (sh.stop.clone(), b.name.clone());
-                    let thread = spawn("tp-output", move || secondary_output_thread(sh, slot, name, dev, map, cons));
+                    let thread = spawn("tp-output", move || secondary_output_thread(sh, slot, name, dev, map, exclusive, cons));
                     built.sinks.push(BusSink::Bridge(prod));
                     outputs.push(OutputStream { bus: b.id, key: Some(key), slot, stop: Some(stop), thread: Some(thread), bridge: Some(br) });
                 }
@@ -1064,12 +1064,12 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
     std::thread::Builder::new().name(name.into()).spawn(f).expect("spawn audio thread")
 }
 
-fn open_device(flow: Flow, id: Option<&str>, sr: u32, low_latency: bool) -> win::Result<(stream::Stream, String, String)> {
+fn open_device(flow: Flow, id: Option<&str>, sr: u32, low_latency: bool, exclusive: bool) -> win::Result<(stream::Stream, String, String)> {
     let en = devices::enumerator()?;
     let dev = devices::find(&en, flow, id)?;
     let name = devices::friendly_name(&dev);
     let dev_id = devices::device_id(&dev)?;
-    let s = stream::open(&dev, sr, low_latency)?;
+    let s = if exclusive { stream::open_exclusive(&dev, sr)? } else { stream::open(&dev, sr, low_latency)? };
     Ok((s, name, dev_id))
 }
 
@@ -1081,15 +1081,16 @@ fn report_open(sh: &Shared, slot: StatusSlot, s: &stream::Stream, name: &str, de
         st.name = format!("{} → {}", st.name.split(" → ").next().unwrap_or(""), name);
         st.period_frames = s.period_frames;
         st.latency_ms = s.latency_ms;
+        st.exclusive = s.exclusive.map(|f| f.label().to_string());
     });
 }
 
 /// Main clock: runs the mixer from the main output device's event.
-fn clock_thread(sh: Shared, stats: Arc<RtStats>, mut mixer: Mixer, main: Option<(Option<String>, String, StatusSlot, OutputChannels)>, mut port: SwapPort) {
+fn clock_thread(sh: Shared, stats: Arc<RtStats>, mut mixer: Mixer, main: Option<(Option<String>, String, StatusSlot, OutputChannels, bool)>, mut port: SwapPort) {
     let _com = ComGuard::init();
     let _mmcss = MmcssGuard::pro_audio();
-    if let Some((dev, name, slot, map)) = main {
-        match open_device(Flow::Render, dev.as_deref(), sh.sample_rate, sh.low_latency) {
+    if let Some((dev, name, slot, map, exclusive)) = main {
+        match open_device(Flow::Render, dev.as_deref(), sh.sample_rate, sh.low_latency, exclusive) {
             Ok((s, dev_name, dev_id)) => {
                 report_open(&sh, slot, &s, &dev_name, &dev_id);
                 if let Err(e) = unsafe { run_clock_render(&sh, &stats, &mut mixer, &s, &mut port, map) } {
@@ -1118,13 +1119,16 @@ unsafe fn run_clock_render(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, s: &
     render.ReleaseBuffer(s.buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
     s.client.Start()?;
     let ch = s.channels;
+    // Exclusive mode: mixed into floats here, converted to the device's format.
+    let mut scratch = if s.exclusive.is_some() { vec![0.0f32; s.buffer_frames as usize * ch] } else { Vec::new() };
     let mut first = true;
     while !sh.stop.load(Ordering::Relaxed) {
         if !s.wait(2000) {
             return Ok(());
         }
         let padding = s.client.GetCurrentPadding()?;
-        if padding == 0 && !first {
+        // (In exclusive mode the device takes the whole buffer every period.)
+        if padding == 0 && !first && s.exclusive.is_none() {
             stats.glitches.fetch_add(1, Ordering::Relaxed);
         }
         first = false;
@@ -1134,8 +1138,11 @@ unsafe fn run_clock_render(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, s: &
         }
         // Take over a rebuilt mixer at this block boundary (partial rebuild).
         port.poll(mixer);
-        let ptr = render.GetBuffer(avail as u32)? as *mut f32;
-        let dst = std::slice::from_raw_parts_mut(ptr, avail * ch);
+        let ptr = render.GetBuffer(avail as u32)?;
+        let dst: &mut [f32] = match s.exclusive {
+            None => std::slice::from_raw_parts_mut(ptr as *mut f32, avail * ch),
+            Some(_) => &mut scratch[..avail * ch],
+        };
         let mut done = 0;
         while done < avail {
             let n = (avail - done).min(MAX_BLOCK);
@@ -1148,6 +1155,9 @@ unsafe fn run_clock_render(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, s: &
             }
             stats.record(n, (win::now_ns() - t0).max(0) as u64);
             done += n;
+        }
+        if let Some(fmt) = s.exclusive {
+            stream::write_samples(&scratch[..avail * ch], std::slice::from_raw_parts_mut(ptr, avail * ch * fmt.bytes()), fmt);
         }
         render.ReleaseBuffer(avail as u32, 0)?;
     }
@@ -1184,7 +1194,7 @@ fn capture_thread(
 ) {
     let _com = ComGuard::init();
     let _mmcss = MmcssGuard::pro_audio();
-    match open_device(Flow::Capture, dev.as_deref(), sh.sample_rate, sh.low_latency) {
+    match open_device(Flow::Capture, dev.as_deref(), sh.sample_rate, sh.low_latency, false) {
         Ok((s, dev_name, dev_id)) => {
             report_open(&sh, slot, &s, &dev_name, &dev_id);
             let r = unsafe { run_capture(&sh, &s, map, &mut prod) };
@@ -1241,10 +1251,10 @@ unsafe fn run_capture(sh: &Shared, s: &stream::Stream, map: InputChannels, prod:
     Ok(())
 }
 
-fn secondary_output_thread(sh: Shared, slot: StatusSlot, name: String, dev: Option<String>, map: OutputChannels, mut cons: BridgeConsumer) {
+fn secondary_output_thread(sh: Shared, slot: StatusSlot, name: String, dev: Option<String>, map: OutputChannels, exclusive: bool, mut cons: BridgeConsumer) {
     let _com = ComGuard::init();
     let _mmcss = MmcssGuard::pro_audio();
-    match open_device(Flow::Render, dev.as_deref(), sh.sample_rate, sh.low_latency) {
+    match open_device(Flow::Render, dev.as_deref(), sh.sample_rate, sh.low_latency, exclusive) {
         Ok((s, dev_name, dev_id)) => {
             report_open(&sh, slot, &s, &dev_name, &dev_id);
             let r = unsafe { run_secondary(&sh, &s, &mut cons, map) };
@@ -1267,6 +1277,7 @@ unsafe fn run_secondary(sh: &Shared, s: &stream::Stream, cons: &mut BridgeConsum
     render.ReleaseBuffer(s.buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
     let ch = s.channels;
     let mut stereo = vec![0.0f32; s.buffer_frames as usize * 2];
+    let mut scratch = if s.exclusive.is_some() { vec![0.0f32; s.buffer_frames as usize * ch] } else { Vec::new() };
     s.client.Start()?;
     while !sh.stop.load(Ordering::Relaxed) {
         if !s.wait(2000) {
@@ -1279,9 +1290,15 @@ unsafe fn run_secondary(sh: &Shared, s: &stream::Stream, cons: &mut BridgeConsum
         }
         let tmp = &mut stereo[..avail * 2];
         cons.pull(tmp);
-        let ptr = render.GetBuffer(avail as u32)? as *mut f32;
-        let dst = std::slice::from_raw_parts_mut(ptr, avail * ch);
-        stream::stereo_to_device_map(tmp, dst, ch, map);
+        let ptr = render.GetBuffer(avail as u32)?;
+        match s.exclusive {
+            None => stream::stereo_to_device_map(tmp, std::slice::from_raw_parts_mut(ptr as *mut f32, avail * ch), ch, map),
+            Some(fmt) => {
+                let d = &mut scratch[..avail * ch];
+                stream::stereo_to_device_map(tmp, d, ch, map);
+                stream::write_samples(d, std::slice::from_raw_parts_mut(ptr, avail * ch * fmt.bytes()), fmt);
+            }
+        }
         render.ReleaseBuffer(avail as u32, 0)?;
     }
     Ok(())

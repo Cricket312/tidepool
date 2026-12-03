@@ -81,6 +81,8 @@ Buses (at most 64): `add_bus {name?, output?}`, `remove_bus`, `move_bus {bus, to
 
 Engine: `set_engine {settings: {sample_rate, low_latency, output_latency: "standard"|"low"}}`.
 
+Exclusive mode: `set_bus_exclusive {bus, on}` (a bus playing into a device opens it in WASAPI exclusive mode: lower latency, but no other app can play through that device meanwhile). The bus's stream status then has `exclusive: "24-bit"` (the sample format the device took). If Windows won't give the device (another app plays through it, or exclusive mode is off in the device's Advanced settings), the status says so and nothing else changes.
+
 Latency compensation per bus: `set_bus_align {bus, on}` ("keep inputs in sync": routes from inputs whose effects delay less wait for the slowest). Meter frames include per-effect readings: `effects: [{id, gr_db, level_db?, active?, gain_db?, latency}]` (`latency` in frames).
 
 Routing: `set_route_delay {strip, bus, ms}` (0–500, latency compensation; the route must exist; applied live without reopening streams), `set_route_options {strip, bus, pre_fader?, channels?: "stereo"|"mono"|"left"|"right"|"swap"}`, `set_bus_send {from, to, on, level_db?}` (submix), `set_mix_minus {bus, mix_minus: {exclude:[strip ids]} | null}`, `set_bus_delay {bus, ms}` (0–500), `set_bus_mono {bus, on}`. Routing changes that would create a feedback loop (a circle of bus sends, or a cable heard by a strip whose audio reaches a bus playing into that same cable) are refused with an `error` explaining the loop; nothing changes.

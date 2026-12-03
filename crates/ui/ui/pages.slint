@@ -151,6 +151,16 @@ component DeviceLine inherits Rectangle {
             }
         }
         if !root.is-input && root.dev.channel-items.length == 0 : Rectangle { width: 150px; }
+        if !root.is-input : VerticalLayout {
+            alignment: center;
+            width: 96px;
+            if root.dev.can-exclusive : Chip {
+                label: "Exclusive";
+                on: root.dev.exclusive;
+                on-color: Theme.warn;
+                clicked => { Store.bus-exclusive(root.dev.id); }
+            }
+        }
     }
 }
 
