@@ -14,6 +14,7 @@ use tidepool_proto::ipc::{
     ChannelMeter, DeviceInfo, EngineStats, EngineStatus, Event, Flow, MeterFrame, PermissionKind, Request, PROTOCOL_VERSION,
 };
 use tidepool_proto::model::{BusOutput, Command, MixerConfig, Permission, StripSource};
+use tidepool_proto::macros::{key_code, Hotkey, MacroAction, MacroId};
 
 use crate::cables::{CableEvent, CableManager};
 use crate::defaults::{DefaultsGuard, Outcome};
@@ -123,6 +124,11 @@ pub struct Server {
     /// The main output's period, frames (sizes plugins' hand-over buffer).
     period: u32,
     last_plugin_status: Instant,
+    /// Macro hotkeys as registered: the macro of each, the list sent to
+    /// the tray, and the ones that failed.
+    hotkey_map: Vec<MacroId>,
+    hotkey_list: Vec<(u32, u32, String)>,
+    hotkey_errors: HashMap<MacroId, String>,
 }
 
 impl Server {
@@ -194,8 +200,12 @@ impl Server {
             plugins,
             period: 0,
             last_plugin_status: Instant::now(),
+            hotkey_map: Vec::new(),
+            hotkey_list: Vec::new(),
+            hotkey_errors: HashMap::new(),
         };
         s.sync_plugins();
+        s.sync_hotkeys();
         s.update_tray();
         s
     }
@@ -217,6 +227,13 @@ impl Server {
         st.recording = self.recording.as_ref().map(|r| r.status());
         st.record_folder = self.recordings_base().map(|p| p.display().to_string()).unwrap_or_default();
         st.plugins = self.plugins.statuses();
+        let rec = self.recording_active();
+        st.macros = self
+            .config
+            .macros
+            .iter()
+            .map(|m| tidepool_proto::ipc::MacroStatus { id: m.id, on: m.is_on(&self.config, rec), hotkey_error: self.hotkey_errors.get(&m.id).cloned() })
+            .collect();
         st
     }
 
@@ -339,6 +356,70 @@ impl Server {
         Ok(())
     }
 
+    fn stop_recording(&mut self) {
+        if let Some(r) = self.recording.as_mut().filter(|r| r.is_active()) {
+            r.stop(None);
+            r.join();
+            info!("recording stopped");
+        }
+    }
+
+    fn recording_active(&self) -> bool {
+        self.recording.as_ref().is_some_and(|r| r.is_active())
+    }
+
+    /// Press macro button `id`: its actions (a lit toggle: its "off"
+    /// actions), each as if sent on its own. All are tried; the errors
+    /// come back together.
+    fn run_macro(&mut self, id: MacroId) -> Result<(), String> {
+        let m = self.config.macros.iter().find(|m| m.id == id).cloned().ok_or_else(|| format!("no macro button {id}"))?;
+        let actions = m.press(&self.config, self.recording_active()).to_vec();
+        let mut errors = Vec::new();
+        for a in actions {
+            let r = match a {
+                MacroAction::Command { command } => self.apply_command(command),
+                MacroAction::StartRecording if self.recording_active() => Ok(()),
+                MacroAction::StartRecording => self.start_recording(),
+                MacroAction::StopRecording => {
+                    self.stop_recording();
+                    Ok(())
+                }
+            };
+            if let Err(e) = r {
+                errors.push(e);
+            }
+        }
+        info!("macro \"{}\" ran{}", m.name, if errors.is_empty() { String::new() } else { format!(" with {} error(s)", errors.len()) });
+        let ev = Event::Status { status: self.status() };
+        self.broadcast(&ev);
+        self.update_tray();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{}: {}", m.name, errors.join("; ")))
+        }
+    }
+
+    /// Register the macros' hotkeys (on the tray's thread).
+    fn sync_hotkeys(&mut self) {
+        let with: Vec<(MacroId, Hotkey)> = self.config.macros.iter().filter_map(|m| m.hotkey.clone().map(|h| (m.id, h))).collect();
+        let list: Vec<(u32, u32, String)> = with.iter().filter_map(|(_, h)| Some((h.modifiers(), key_code(&h.key)?, h.label()))).collect();
+        if self.hotkey_map.iter().copied().eq(with.iter().map(|(id, _)| *id)) && self.hotkey_list == list {
+            return;
+        }
+        self.hotkey_map = with.iter().map(|(id, _)| *id).collect();
+        self.hotkey_list = list.clone();
+        self.hotkey_errors.clear();
+        match self.tray.as_ref() {
+            Some(t) => t.set_hotkeys(list),
+            None => {
+                for id in &self.hotkey_map {
+                    self.hotkey_errors.insert(*id, "hotkeys need the tray icon, which couldn't start".into());
+                }
+            }
+        }
+    }
+
     /// After a full engine restart: a running recording carries on into the
     /// same files (a short gap), unless the sample rate changed.
     fn recording_after_restart(&mut self) {
@@ -446,6 +527,9 @@ impl Server {
         }
         // Plugin effects: a parameter goes to the plugin; added, removed or
         // replaced plugins start or stop.
+        if matches!(command, Command::AddMacro { .. } | Command::SetMacro { .. } | Command::RemoveMacro { .. } | Command::MoveMacro { .. }) {
+            self.sync_hotkeys();
+        }
         if let Command::SetEffectParam { effect, param, value, .. } = &command {
             if let Some(id) = tidepool_proto::effects::plugin_param_key(param) {
                 self.plugins.set_param(*effect, id, *value as f64);
@@ -527,6 +611,23 @@ impl Server {
                 self.update_tray();
             }
             TrayAction::Exit => self.shutdown = true,
+            TrayAction::Hotkey(i) => {
+                if let Some(&id) = self.hotkey_map.get(i) {
+                    if let Err(message) = self.run_macro(id) {
+                        warn!("hotkey macro: {message}");
+                        self.broadcast(&Event::Error { message });
+                    }
+                }
+            }
+            TrayAction::HotkeysRegistered => {
+                let errors = self.tray.as_ref().map(|t| t.hotkey_errors()).unwrap_or_default();
+                self.hotkey_errors = self.hotkey_map.iter().zip(errors).filter_map(|(id, e)| e.map(|e| (*id, e))).collect();
+                for e in self.hotkey_errors.values() {
+                    warn!("hotkey: {e}");
+                }
+                let ev = Event::Status { status: self.status() };
+                self.broadcast(&ev);
+            }
         }
     }
 
@@ -653,14 +754,15 @@ impl Server {
                 Err(message) => self.reply(id, Event::Error { message }),
             },
             Request::StopRecording => {
-                if let Some(r) = self.recording.as_mut().filter(|r| r.is_active()) {
-                    r.stop(None);
-                    r.join();
-                    info!("recording stopped");
-                }
+                self.stop_recording();
                 let ev = Event::Status { status: self.status() };
                 self.broadcast(&ev);
                 self.update_tray();
+            }
+            Request::RunMacro { id: macro_id } => {
+                if let Err(message) = self.run_macro(macro_id) {
+                    self.reply(id, Event::Error { message });
+                }
             }
         }
     }

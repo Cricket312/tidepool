@@ -9,6 +9,7 @@
 
 pub mod effects;
 pub mod ipc;
+pub mod macros;
 pub mod model;
 pub mod presets;
 pub mod recording;

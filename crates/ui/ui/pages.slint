@@ -1,7 +1,7 @@
 import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Chip, HSlider, Dropdown, Switch, SectionTitle, Card, PrimaryButton, GhostButton } from "widgets.slint";
-import { Store, SessionData, DevRow, StatItem, CableRow, PresetRow, RecTrackRow } from "store.slint";
+import { Chip, HSlider, Dropdown, Switch, SectionTitle, Card, PrimaryButton, GhostButton, NameEntry, ParamRow } from "widgets.slint";
+import { Store, SessionData, DevRow, StatItem, CableRow, PresetRow, RecTrackRow, MacroTile } from "store.slint";
 
 export component PageHeader inherits VerticalLayout {
     in property <string> title;
@@ -641,6 +641,207 @@ export component RecordPage inherits VerticalLayout {
                             Text { text: t.what; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; width: 54px; horizontal-alignment: right; }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Macros ----------------
+
+export component MacrosPage inherits VerticalLayout {
+    spacing: Theme.s4;
+    PageHeader {
+        title: "Macros";
+        subtitle: "Buttons that do several things at once: mute the microphone, switch routes, bypass effects, start recording. Give one a hotkey to press it from any app.";
+    }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        alignment: start;
+        PrimaryButton { label: "Add button"; clicked => { Store.macro-add(); } }
+        if Store.macro-tiles.length > 0 : GhostButton { label: Store.macro-editing ? "Done" : "Edit buttons"; clicked => { Store.macro-edit-toggle(); } }
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: Theme.s3;
+            alignment: start;
+            if Store.macro-tiles.length == 0 : Text {
+                text: "No buttons yet. \"Add button\" makes one; then choose what it does.";
+                color: Theme.text-3;
+                font-size: Theme.f-md;
+                wrap: word-wrap;
+            }
+            if Store.macro-editing : Text {
+                text: "Editing: click a button to change it. Buttons don't run while you edit.";
+                color: Theme.accent;
+                font-size: Theme.f-sm;
+            }
+            // Buttons wrap into rows.
+            Rectangle {
+                property <int> cols: Math.max(1, Math.floor((self.width + 12px) / 172px));
+                height: Math.ceil(Store.macro-tiles.length / cols) * 102px;
+                for t[i] in Store.macro-tiles : Rectangle {
+                    x: Math.mod(i, cols) * 172px;
+                    y: Math.floor(i / cols) * 102px;
+                    width: 160px;
+                    height: 90px;
+                    border-radius: Theme.r-md;
+                    background: t.lit ? t.color : tile-ta.pressed ? Theme.raised : tile-ta.has-hover ? Theme.card-hover : Theme.card;
+                    border-width: t.selected ? 2px : 1px;
+                    border-color: t.selected ? Theme.text : t.lit ? t.color : Theme.border;
+                    animate background { duration: Theme.fast; }
+                    // Its colour as a strip along the top while it isn't lit.
+                    if !t.lit : Rectangle { x: 10px; y: 0; width: parent.width - 20px; height: 3px; border-radius: 1.5px; background: t.color; }
+                    tile-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if Store.macro-editing {
+                                Store.macro-select(t.id);
+                            } else {
+                                Store.macro-press(t.id);
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        padding: 10px;
+                        padding-top: 12px;
+                        spacing: 2px;
+                        Text {
+                            text: t.name;
+                            color: t.lit ? Theme.on-accent : Theme.text;
+                            font-size: Theme.f-lg;
+                            font-weight: 650;
+                            wrap: word-wrap;
+                            vertical-stretch: 1;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: t.toggle ? (t.lit ? "On" : "Off") : "Push"; color: t.lit ? Theme.on-accent : Theme.text-3; font-size: Theme.f-xs; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: t.hotkey; color: t.problem != "" ? Theme.warn : t.lit ? Theme.on-accent : Theme.text-2; font-size: Theme.f-xs; overflow: elide; }
+                        }
+                    }
+                }
+            }
+            if Store.macro-editing && Store.macro-has-sel : Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: Store.macro-name; color: Theme.text; font-size: Theme.f-xl; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        GhostButton { label: "◀"; min-width: 36px; clicked => { Store.macro-move(-1); } }
+                        GhostButton { label: "▶"; min-width: 36px; clicked => { Store.macro-move(1); } }
+                        GhostButton { label: "Delete"; clicked => { Store.macro-delete(); } }
+                    }
+                    NameEntry {
+                        initial: Store.macro-name;
+                        placeholder: "Button name";
+                        save(n) => { Store.macro-rename(n); }
+                        cancel => { }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "Colour"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                        for c in [#3ddbb5, #4cb8f5, #b48cf2, #f2a65a, #f27a8c, #e8d36a] : Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: c;
+                            border-width: Store.macro-color == c ? 2px : 0px;
+                            border-color: Theme.text;
+                            TouchArea { mouse-cursor: pointer; clicked => { Store.macro-color-set(c); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "Toggle"; color: Theme.text; font-size: Theme.f-md; }
+                            Text {
+                                text: "Stays lit while its actions are in effect (also when you change them elsewhere); pressing it again undoes them.";
+                                color: Theme.text-3;
+                                font-size: Theme.f-xs;
+                                wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout { alignment: center; Switch { on: Store.macro-toggle; toggled => { Store.macro-toggle-flip(); } } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "Hotkey"; color: Theme.text; font-size: Theme.f-md; }
+                            if Store.macro-hotkey-note != "" : Text { text: Store.macro-hotkey-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        capture := FocusScope {
+                            width: 170px;
+                            height: 30px;
+                            key-pressed(e) => {
+                                if !Store.macro-capturing {
+                                    return reject;
+                                }
+                                if e.text == Key.Escape {
+                                    Store.macro-hotkey-cancel();
+                                    return accept;
+                                }
+                                Store.macro-hotkey-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta);
+                                accept
+                            }
+                            Rectangle {
+                                border-radius: Theme.r-sm;
+                                background: Theme.raised;
+                                border-width: 1px;
+                                border-color: Store.macro-capturing ? Theme.accent : Theme.border;
+                                Text {
+                                    text: Store.macro-capturing ? "Press the keys…" : Store.macro-hotkey == "" ? "Set a hotkey…" : Store.macro-hotkey;
+                                    color: Store.macro-capturing ? Theme.accent : Store.macro-hotkey == "" ? Theme.text-3 : Theme.text;
+                                    font-size: Theme.f-md;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        Store.macro-hotkey-start();
+                                        capture.focus();
+                                    }
+                                }
+                            }
+                        }
+                        if Store.macro-hotkey != "" : GhostButton { label: "Clear"; min-width: 56px; clicked => { Store.macro-hotkey-clear(); } }
+                    }
+                    SectionTitle { text: "WHAT IT DOES"; }
+                    if Store.macro-actions.length == 0 : Text { text: "Nothing yet: add an action below."; color: Theme.text-3; font-size: Theme.f-sm; }
+                    for a[i] in Store.macro-actions : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.r-sm;
+                        background: Theme.card-hover;
+                        HorizontalLayout {
+                            padding-left: Theme.s2;
+                            padding-right: Theme.s1;
+                            spacing: Theme.s2;
+                            Text { text: (i + 1) + ".  " + a; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            GhostButton { label: "Remove"; min-width: 64px; height: 26px; clicked => { Store.macro-action-remove(i); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Dropdown { width: 200px; items: Store.macro-kinds; current: Store.macro-kind; selected(i) => { Store.macro-kind-set(i); } }
+                        if Store.macro-show-target : Dropdown { horizontal-stretch: 1; items: Store.macro-targets; current: Store.macro-target; selected(i) => { Store.macro-target-set(i); } }
+                        if Store.macro-show-target2 : Dropdown { horizontal-stretch: 1; items: Store.macro-targets2; current: Store.macro-target2; selected(i) => { Store.macro-target2-set(i); } }
+                        if !Store.macro-show-target && !Store.macro-show-target2 : Rectangle { horizontal-stretch: 1; }
+                    }
+                    if Store.macro-show-value : ParamRow {
+                        label: "Level";
+                        value-text: Store.macro-value-text;
+                        value: Store.macro-value-norm;
+                        default-value: 0.8333;
+                        changed(v) => { Store.macro-value-set(v); }
+                    }
+                    HorizontalLayout { alignment: start; PrimaryButton { label: "Add action"; clicked => { Store.macro-action-add(); } } }
+                    if Store.macro-note != "" : Text { text: Store.macro-note; color: Theme.accent; font-size: Theme.f-sm; wrap: word-wrap; }
                 }
             }
         }

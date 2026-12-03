@@ -58,6 +58,8 @@ pub enum Request {
     OpenPluginEditor { effect: crate::effects::EffectId },
     /// Start a plugin that stopped (crashed, hung) again.
     RestartPlugin { effect: crate::effects::EffectId },
+    /// Press a macro button (a toggle switches on or off).
+    RunMacro { id: crate::macros::MacroId },
     /// Close and reopen every audio stream without changing settings.
     RestartAudio,
     /// Stop the engine process (UI "Exit" / tray "Exit").
@@ -176,6 +178,9 @@ pub struct EngineStatus {
     /// Where recordings go (the configured folder, or the default).
     #[serde(default)]
     pub record_folder: String,
+    /// Macro buttons: lit or not, and hotkeys that couldn't be registered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macros: Vec<MacroStatus>,
     /// Plugin effects: running, starting, stopped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<PluginStatus>,
@@ -467,4 +472,14 @@ pub struct PluginStatus {
     /// How often it was restarted after stopping.
     #[serde(default)]
     pub restarts: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct MacroStatus {
+    pub id: u32,
+    /// A toggle whose "on" actions hold right now.
+    pub on: bool,
+    /// Why its hotkey doesn't work (another app has it...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey_error: Option<String>,
 }

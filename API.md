@@ -36,6 +36,7 @@ The engine serves every client (the Tidepool window, the macro pad companion, Aq
 | `scan_plugins` | | `plugin_list` broadcast with `scanning: true` now, and the result when done (a few seconds per plugin file at most) |
 | `open_plugin_editor` | `effect` (a plugin effect's id) | the plugin's own window opens (or comes forward); `plugins` broadcast with `editor_open`, or `error` |
 | `restart_plugin` | `effect` | `plugins` broadcast (starting); for a plugin that stopped |
+| `run_macro` | `id` (a macro button) | its actions run as commands (each broadcast as `applied`), then a `status` broadcast; `error` listing the actions that failed (the others still ran) |
 | `restart_audio` | | `state` after the streams reopen |
 | `shutdown` | | engine exits (saves config first) |
 
@@ -68,6 +69,10 @@ Presets: the user's own are in the config as `presets: {"effects": [...], "chain
 - `import_presets {presets: {"effects": [...], "chains": [...]}}`: adds them, with " (2)" after names already taken and settings clamped into range. The file format is the same object plus `"tidepool_presets": 1` (Settings → Presets → Import/Export).
 
 Names are 1–64 characters; at most 500 effect presets and 500 chain presets. A refused preset command changes nothing.
+
+Macro buttons (in the config as `macros`, in display order): `{"id":50,"name":"Mute mic","color":"#f27a8c","actions":[...],"off_actions":[...],"hotkey":{"key":"M","ctrl":true,"alt":true,"shift":false,"win":false}}`. An action is `{"do":"command","command":{...any command...}}`, `{"do":"start_recording"}` or `{"do":"stop_recording"}`. A button with `off_actions` is a toggle: it's on while running its `actions` would change nothing (they already hold), and a press then runs `off_actions` instead. Commands that edit macros, give permissions or import presets aren't allowed in actions. Hotkey keys: `A`–`Z`, `0`–`9`, `F1`–`F24`, `Num0`–`Num9`, `Space`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Up`, `Right`, `Down`, `Pause`, `ScrollLock`, `MediaPlayPause`, `MediaNext`, `MediaPrev`, `MediaStop`; a key that's typed needs `ctrl`, `alt` or `win` (F13–F24, Pause, ScrollLock and media keys may stand alone).
+- `add_macro {name?}` (at most 64; no actions yet), `set_macro {button}` (the whole definition, same `id`; refused if the hotkey is another button's), `remove_macro {id}`, `move_macro {id, to_index}`;
+- `status.macros: [{id, on, hotkey_error?}]`: which toggles are on, and hotkeys Windows wouldn't register (another app has them).
 
 Recorder settings (in the config as `recording: {"folder": "D:\Rec", "format": "wav24"|"wav_float", "tracks": [{"kind":"strip","id":3}, {"kind":"bus","id":1}]}`; no folder means Music\Tidepool Recordings): `set_record_tracks {tracks}` (at most 32, each strip or bus once), `set_record_folder {folder}` (null for the default), `set_record_format {format}`. A running recording keeps its tracks; changes apply to the next one. The status has `record_folder` (where recordings go) and, once one has started, `recording`: `{active, seconds, folder, files: [{name, bytes}], lost_ms, message}`.
 The EQ commands above (`set_eq`, `set_eq_band`, `set_eq_enabled`) edit the chain's first EQ. Effect edits never reopen audio streams.

@@ -112,4 +112,6 @@ Status values: Not started · In development · Experimental · Implemented · T
 |---|---|---|
 | Local API (named pipe, JSON lines) | Tested | API.md |
 | Access control (owner-only DACL, no remote clients) | Implemented | |
-| MIDI, hotkeys, macro pad, Aqua Glass | Not started | Phase 7 |
+| Macro buttons | Implemented | Macros page: buttons that run several actions (mute, routes, levels, bypass, chain presets, recording). Toggle buttons light while their actions are in effect and undo them when pressed again. The page and the lit state were checked on screen; the engine side is checked through the model and hotkey tests, and will be tried live when the engine is next restarted |
+| Global hotkeys for macros | Tested | Registered by the engine (they work with the window closed). Tested: registration, a combination that's taken is reported, a press runs the button. A key you type (letters, digits, F1–F12...) needs Ctrl, Alt or Win |
+| MIDI, macro pad, Aqua Glass | Not started | Phase 7 (the macro pad will press macro buttons through `run_macro`) |

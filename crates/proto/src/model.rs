@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use tidepool_dsp::{eq::default_bands, CompressorParams, EqBand, NoiseGateParams, MAX_EQ_BANDS};
 
+use crate::macros::{MacroButton, MacroId, MAX_MACROS};
 use crate::effects::{Effect, EffectId, EffectKind, EffectType, PluginParams, PluginState, MAX_EFFECTS};
 use crate::presets::{self, ChainPreset, EffectPreset, KeyName, PresetEffect, PresetId, PresetLibrary, PresetRef, MAX_PRESETS};
 use crate::recording::{RecordFormat, RecordingConfig, MAX_TRACKS};
@@ -659,6 +660,8 @@ pub struct MixerConfig {
     pub recording: RecordingConfig,
     /// Extra folders to look for VST3 plugins in (besides the standard ones).
     pub plugin_folders: Vec<String>,
+    /// Macro buttons, in display order.
+    pub macros: Vec<MacroButton>,
     /// Next id handed out to a new strip, bus or cable. Shared counter so
     /// ids are unique across all kinds.
     pub next_id: u32,
@@ -748,6 +751,12 @@ pub enum Command {
     SetRecordFormat { format: RecordFormat },
     /// Extra folders to scan for VST3 plugins (at most 16).
     SetPluginFolders { folders: Vec<String> },
+    /// Macro buttons (`macros`): a new one with no actions yet.
+    AddMacro { name: Option<String> },
+    /// Replace a button's whole definition (same id).
+    SetMacro { button: MacroButton },
+    RemoveMacro { id: MacroId },
+    MoveMacro { id: MacroId, to_index: usize },
     AddBus { name: Option<String>, output: Option<BusOutput> },
     RemoveBus { bus: BusId },
     MoveBus { bus: BusId, to_index: usize },
@@ -884,6 +893,7 @@ impl MixerConfig {
             presets: PresetLibrary::default(),
             recording: RecordingConfig::default(),
             plugin_folders: Vec::new(),
+            macros: Vec::new(),
             next_id: 1,
         };
         c.apply(&Command::AddBus { name: Some("A1 Main".into()), output: Some(BusOutput::Device { device_id: None }) }).ok();
@@ -999,6 +1009,7 @@ impl MixerConfig {
             .chain(self.strips.iter().flat_map(|s| s.effects.iter().map(|e| e.id)))
             .chain(self.buses.iter().flat_map(|b| b.effects.iter().map(|e| e.id)))
             .chain(self.presets.ids())
+            .chain(self.macros.iter().map(|m| m.id))
             .max()
             .unwrap_or(0);
         self.next_id = self.next_id.max(max_id + 1);
@@ -1515,6 +1526,37 @@ impl MixerConfig {
                     return Err("at most 16 plugin folders".into());
                 }
                 self.plugin_folders = clean;
+            }
+            AddMacro { name } => {
+                if self.macros.len() >= MAX_MACROS {
+                    return Err(format!("at most {MAX_MACROS} macro buttons"));
+                }
+                let name = name.map(|n| n.trim().chars().take(32).collect::<String>()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Button {}", self.macros.len() + 1));
+                let id = self.alloc_id();
+                self.macros.push(MacroButton { id, name, color: String::new(), actions: Vec::new(), off_actions: Vec::new(), hotkey: None });
+            }
+            SetMacro { button } => {
+                button.check()?;
+                let at = self.macros.iter().position(|m| m.id == button.id).ok_or_else(|| format!("no macro button {}", button.id))?;
+                if let Some(h) = &button.hotkey {
+                    if let Some(other) = self.macros.iter().find(|m| m.id != button.id && m.hotkey.as_ref().is_some_and(|o| o.key.eq_ignore_ascii_case(&h.key) && o.modifiers() == h.modifiers())) {
+                        return Err(format!("{} is already the hotkey of \"{}\"", h.label(), other.name));
+                    }
+                }
+                self.macros[at] = MacroButton { name: button.name.trim().to_string(), ..button };
+            }
+            RemoveMacro { id } => {
+                let before = self.macros.len();
+                self.macros.retain(|m| m.id != id);
+                if self.macros.len() == before {
+                    return Err(format!("no macro button {id}"));
+                }
+            }
+            MoveMacro { id, to_index } => {
+                let from = self.macros.iter().position(|m| m.id == id).ok_or_else(|| format!("no macro button {id}"))?;
+                let m = self.macros.remove(from);
+                let to = to_index.min(self.macros.len());
+                self.macros.insert(to, m);
             }
             ImportPresets { presets: incoming } => {
                 if incoming.is_empty() {

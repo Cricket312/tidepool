@@ -2,7 +2,7 @@
 
 A lightweight Windows audio mixer and routing engine: a native replacement for Voicemeeter and Equalizer APO, with a Patchd-inspired interface. Rust audio engine, Slint interface, no accounts, telemetry or network access.
 
-> **Status (2026-12-03): working on Phase 6, step 2 of 8 (macro buttons).** Phases 1–5 are done (Phase 5 finished with VST3 plugin hosting); Phase 6 step 1, multitrack recording, is done. A real engine runs today: device capture and playback, a mixer with strips and buses, effect chains with 20 built-in effects (including sidechain compression, ducking and noise suppression) and **VST3 plugins** (each in its own process, so a crashing plugin can't take the mix down), presets, multitrack recording, real meters, per-route latency compensation, per-app processing, submixes and mix-minus, **virtual audio cables** (USB/IP, no custom driver, Secure Boot stays on), a routing matrix and patchbay, and a local API. Network audio, ASIO and surround are **not built yet**. Early, unreleased software: there's no installer yet. See [FEATURES.md](FEATURES.md) for exact status and [ROADMAP.md](ROADMAP.md) for the plan.
+> **Status (2026-12-03): working on Phase 6, step 3 of 8 (channel remapping).** Phases 1–5 are done (Phase 5 finished with VST3 plugin hosting); in Phase 6, multitrack recording and macro buttons are done. A real engine runs today: device capture and playback, a mixer with strips and buses, effect chains with 20 built-in effects (including sidechain compression, ducking and noise suppression) and **VST3 plugins** (each in its own process, so a crashing plugin can't take the mix down), presets, multitrack recording, real meters, per-route latency compensation, per-app processing, submixes and mix-minus, **virtual audio cables** (USB/IP, no custom driver, Secure Boot stays on), a routing matrix and patchbay, and a local API. Network audio, ASIO and surround are **not built yet**. Early, unreleased software: there's no installer yet. See [FEATURES.md](FEATURES.md) for exact status and [ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Phases
 
@@ -13,7 +13,7 @@ A lightweight Windows audio mixer and routing engine: a native replacement for V
 | 3 | Virtual audio cables (USB/IP) | ✅ Done (app trials continue) |
 | 4 | Routing matrix and visual patchbay | ✅ Done |
 | 5 | Advanced effects and VST3 | ✅ Done: chains, 20 built-in effects, sidechain and ducking, noise suppression, presets, live editors, latency compensation, VST3 hosting |
-| 6 | Voicemeeter feature parity | 🟡 **In progress**, 1 of 8 steps: multitrack recording. Next: macro buttons, channel remapping, WASAPI exclusive, surround, ASIO, VBAN, virtual ASIO |
+| 6 | Voicemeeter feature parity | 🟡 **In progress**, 2 of 8 steps: multitrack recording, macro buttons. Next: channel remapping, WASAPI exclusive, surround, ASIO, VBAN, virtual ASIO |
 | 7 | Customisation and integrations (themes, profiles, MIDI, macro pad) | ⬜ Not started |
 | 8 | Optimisation, installer, release | ⬜ Not started |
 
@@ -24,6 +24,7 @@ A lightweight Windows audio mixer and routing engine: a native replacement for V
 - **VST3 plugins** in any chain (Effects → "+ Add effect" → "VST3 plugin…"; the first time, it scans your plugin folders): each runs in its own process, so if one crashes or hangs the mix carries on and it's restarted. Its own window opens from the editor, its parameters are also sliders there, and its settings are saved with the mix.
 - Output buses on any Windows playback device: fader, mute, an effect chain, and a safety limiter (on by default).
 - **Multitrack recording** (Record page): any inputs and outputs, one sample-aligned WAV file per track.
+- **Macro buttons** (Macros page): one press mutes, routes, sets levels, bypasses effects, loads a chain or starts recording. Toggles light while their actions are in effect; global hotkeys work with the window closed.
 - Any strip to any number of buses, each route with its own level.
 - Several output devices at once, each drift-corrected against the main one.
 - Peak, RMS, peak-hold and clip meters, plus compressor gain reduction and gate state.

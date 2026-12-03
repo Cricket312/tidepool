@@ -39,10 +39,16 @@ pub enum TrayAction {
     RestartAudio,
     ToggleAutostart,
     Exit,
+    /// A macro hotkey was pressed: its index in the last `set_hotkeys` list.
+    Hotkey(usize),
+    /// `set_hotkeys` is done: `hotkey_errors` has the outcome.
+    HotkeysRegistered,
 }
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_TRAY_REFRESH: u32 = WM_APP + 2;
+const WM_TRAY_HOTKEYS: u32 = WM_APP + 3;
+const WM_HOTKEY: u32 = 0x0312;
 
 const ID_OPEN: u32 = 1;
 const ID_MUTE_OUT: u32 = 2;
@@ -57,6 +63,10 @@ struct Shared {
     mics_muted: AtomicBool,
     autostart: AtomicBool,
     tooltip: Mutex<String>,
+    /// Global hotkeys to register: (modifiers, virtual key, label).
+    hotkeys: Mutex<Vec<(u32, u32, String)>>,
+    /// Per hotkey, why it couldn't be registered.
+    hotkey_errors: Mutex<Vec<Option<String>>>,
 }
 
 pub struct Tray {
@@ -78,13 +88,18 @@ thread_local! {
 
 impl Tray {
     pub fn start(tx: Sender<Ctl>) -> Option<Tray> {
+        Self::start_with(tx, true)
+    }
+
+    /// `show_icon: false`: the hidden window and its message loop only (tests).
+    fn start_with(tx: Sender<Ctl>, show_icon: bool) -> Option<Tray> {
         let hwnd = Arc::new(AtomicIsize::new(0));
         let shared = Arc::new(Shared::default());
         let (h2, s2) = (hwnd.clone(), shared.clone());
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("tp-tray".into())
-            .spawn(move || unsafe { run(tx, s2, h2, ready_tx) })
+            .spawn(move || unsafe { run(tx, s2, h2, ready_tx, show_icon) })
             .ok()?;
         if ready_rx.recv().unwrap_or(false) {
             Some(Tray { hwnd, shared, thread: Some(thread) })
@@ -92,6 +107,20 @@ impl Tray {
             let _ = thread.join();
             None
         }
+    }
+
+    /// Register these global hotkeys (replacing the previous ones). A
+    /// press comes back as `TrayAction::Hotkey(index)`.
+    pub fn set_hotkeys(&self, keys: Vec<(u32, u32, String)>) {
+        if let Ok(mut h) = self.shared.hotkeys.lock() {
+            *h = keys;
+        }
+        self.post(WM_TRAY_HOTKEYS);
+    }
+
+    /// Per hotkey of the last `set_hotkeys`, why it isn't registered.
+    pub fn hotkey_errors(&self) -> Vec<Option<String>> {
+        self.shared.hotkey_errors.lock().map(|e| e.clone()).unwrap_or_default()
     }
 
     pub fn update(&self, outputs_muted: bool, mics_muted: bool, autostart: bool, tooltip: &str) {
@@ -222,7 +251,7 @@ unsafe fn notify(hwnd: HWND, op: windows::Win32::UI::Shell::NOTIFY_ICON_MESSAGE,
     Shell_NotifyIconW(op, &nid).as_bool()
 }
 
-unsafe fn run(tx: Sender<Ctl>, shared: Arc<Shared>, hwnd_out: Arc<AtomicIsize>, ready: std::sync::mpsc::Sender<bool>) {
+unsafe fn run(tx: Sender<Ctl>, shared: Arc<Shared>, hwnd_out: Arc<AtomicIsize>, ready: std::sync::mpsc::Sender<bool>, show_icon: bool) {
     let Ok(hinst) = GetModuleHandleW(None) else {
         let _ = ready.send(false);
         return;
@@ -243,7 +272,7 @@ unsafe fn run(tx: Sender<Ctl>, shared: Arc<Shared>, hwnd_out: Arc<AtomicIsize>, 
     };
     let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
     CTX.with(|c| *c.borrow_mut() = Some(Ctx { tx, shared, icon, taskbar_created }));
-    let ok = notify(hwnd, NIM_ADD, icon, "Tidepool");
+    let ok = !show_icon || notify(hwnd, NIM_ADD, icon, "Tidepool");
     hwnd_out.store(hwnd.0 as isize, Ordering::Release);
     let _ = ready.send(ok);
 
@@ -308,6 +337,35 @@ unsafe fn show_menu(hwnd: HWND) {
     send(action);
 }
 
+thread_local! {
+    /// How many hotkeys are registered (ids 1..=n).
+    static HOTKEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Replace the registered hotkeys with the shared list (ids 1..=n, in
+/// order), note which failed, and tell the control loop.
+unsafe fn register_hotkeys(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT};
+    for id in 1..=HOTKEYS.with(|h| h.get()) {
+        let _ = UnregisterHotKey(Some(hwnd), id as i32);
+    }
+    let Some(shared) = CTX.with(|c| c.borrow().as_ref().map(|x| x.shared.clone())) else { return };
+    let keys = shared.hotkeys.lock().map(|k| k.clone()).unwrap_or_default();
+    let errors: Vec<Option<String>> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, (mods, vk, label))| match RegisterHotKey(Some(hwnd), i as i32 + 1, HOT_KEY_MODIFIERS(*mods) | MOD_NOREPEAT, *vk) {
+            Ok(()) => None,
+            Err(_) => Some(format!("{label} is already taken by another app (or Windows)")),
+        })
+        .collect();
+    HOTKEYS.with(|h| h.set(keys.len()));
+    if let Ok(mut e) = shared.hotkey_errors.lock() {
+        *e = errors;
+    }
+    send(TrayAction::HotkeysRegistered);
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_TRAY => {
@@ -315,6 +373,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 WM_LBUTTONUP => send(TrayAction::OpenMixer),
                 WM_RBUTTONUP => show_menu(hwnd),
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_TRAY_HOTKEYS => {
+            register_hotkeys(hwnd);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            if let Some(i) = (wparam.0 as usize).checked_sub(1) {
+                send(TrayAction::Hotkey(i));
             }
             LRESULT(0)
         }
@@ -351,5 +419,43 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn next(rx: &std::sync::mpsc::Receiver<Ctl>) -> TrayAction {
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ctl::Tray(a)) => a,
+            _ => panic!("no tray action"),
+        }
+    }
+
+    /// Registers Ctrl+Alt+Shift+F24 for a moment. The press is a WM_HOTKEY
+    /// posted to the tray's own hidden window: no keys are sent anywhere.
+    #[test]
+    fn hotkeys_register_report_and_fire() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tray = Tray::start_with(tx, false).expect("tray thread");
+        let combo = (0b111, 0x87, "Ctrl+Alt+Shift+F24".to_string());
+        // The same combo twice: the second can't be registered.
+        tray.set_hotkeys(vec![combo.clone(), combo]);
+        assert_eq!(next(&rx), TrayAction::HotkeysRegistered);
+        let errors = tray.hotkey_errors();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0], None);
+        assert!(errors[1].as_deref().is_some_and(|e| e.starts_with("Ctrl+Alt+Shift+F24 is already taken")));
+        unsafe {
+            let h = HWND(tray.hwnd.load(Ordering::Acquire) as _);
+            PostMessageW(Some(h), WM_HOTKEY, WPARAM(1), LPARAM(0)).unwrap();
+        }
+        assert_eq!(next(&rx), TrayAction::Hotkey(0));
+        // Cleared again.
+        tray.set_hotkeys(Vec::new());
+        assert_eq!(next(&rx), TrayAction::HotkeysRegistered);
+        assert!(tray.hotkey_errors().is_empty());
     }
 }

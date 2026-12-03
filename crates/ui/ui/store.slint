@@ -213,6 +213,17 @@ export struct RecTrackRow {
 }
 
 // One of the user's presets (Settings → Presets).
+export struct MacroTile {
+    id: int,
+    name: string,
+    hotkey: string,    // "Ctrl+Alt+M" or ""
+    lit: bool,         // a toggle that's on
+    toggle: bool,
+    color: color,
+    problem: string,   // hotkey not registered, ...
+    selected: bool,
+}
+
 export struct PresetRow {
     id: int,
     name: string,
@@ -409,6 +420,48 @@ export global Store {
     in property <float> fx-dot-x;              // 0..1
     in property <float> fx-dot-y;
     in property <string> fx-chain-latency;     // "Adds 15.0 ms of delay" / ""
+    // Macros page.
+    in property <[MacroTile]> macro-tiles;
+    in property <bool> macro-editing;
+    in property <bool> macro-has-sel;
+    in property <string> macro-name;
+    in property <color> macro-color;
+    in property <bool> macro-toggle;
+    in property <string> macro-hotkey;        // label, or "" for none
+    in property <string> macro-hotkey-note;
+    in property <bool> macro-capturing;
+    in property <[string]> macro-actions;     // what each action does
+    in property <string> macro-note;
+    in property <[string]> macro-kinds;       // "Add an action" choices
+    in property <int> macro-kind;
+    in property <[string]> macro-targets;
+    in property <int> macro-target;
+    in property <bool> macro-show-target;
+    in property <[string]> macro-targets2;    // a route's output
+    in property <int> macro-target2;
+    in property <bool> macro-show-target2;
+    in property <bool> macro-show-value;      // a fader level
+    in property <float> macro-value-norm;
+    in property <string> macro-value-text;
+    callback macro-add();
+    callback macro-press(int);                // id
+    callback macro-edit-toggle();
+    callback macro-select(int);
+    callback macro-rename(string);
+    callback macro-toggle-flip();
+    callback macro-color-set(color);
+    callback macro-hotkey-start();
+    callback macro-hotkey-key(string, bool, bool, bool, bool); // text, ctrl, alt, shift, win
+    callback macro-hotkey-cancel();
+    callback macro-hotkey-clear();
+    callback macro-kind-set(int);
+    callback macro-target-set(int);
+    callback macro-target2-set(int);
+    callback macro-value-set(float);
+    callback macro-action-add();
+    callback macro-action-remove(int);
+    callback macro-delete();
+    callback macro-move(int);                 // -1 left, +1 right
     // VST3 plugin effects: the selected one's state and buttons.
     in property <bool> fx-plugin-show;
     in property <int> fx-plugin-run;           // 0 starting, 1 running, 2 stopped

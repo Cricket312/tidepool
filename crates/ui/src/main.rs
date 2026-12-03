@@ -10,6 +10,7 @@ mod prefs;
 mod effects;
 mod fx_live;
 mod files;
+mod macros_ui;
 mod plugins_ui;
 mod presets_ui;
 mod record_ui;
@@ -78,6 +79,8 @@ struct App {
     plugin_list: tidepool_proto::ipc::PluginList,
     /// The "Add a VST3 plugin" picker is open.
     plug_picking: bool,
+    /// The Macros page.
+    mu: macros_ui::MacroUi,
     /// The drawn patchbay, for hit-testing.
     pb: routing::Layout,
     prefs: prefs::Prefs,
@@ -141,6 +144,7 @@ impl App {
     fn config_changed(&mut self) {
         self.refresh_presets();
         self.refresh_plugins_ui();
+        self.refresh_macros();
         self.refresh_record();
         self.refresh_mixer();
         // The routing page rebuilds only while open (a big mix takes ~20 ms).
@@ -698,6 +702,7 @@ impl App {
             }
             Event::Status { status } => {
                 self.status = status;
+                self.refresh_macros();
                 if self.demo {
                     self.status.plugins = plugins_ui::demo_statuses(self.config.as_ref());
                 }
@@ -1024,6 +1029,7 @@ fn main() -> Result<(), slint::PlatformError> {
             fx_drag: None,
             plugin_list: Default::default(),
             plug_picking: false,
+            mu: Default::default(),
             fx_note: String::new(),
             presets_note: String::new(),
             pb: Default::default(),
@@ -1054,6 +1060,12 @@ fn main() -> Result<(), slint::PlatformError> {
     // strip and a scanned plugin list, for screenshots.
     if std::env::args().any(|a| a == "--dev-demo-plugin") {
         with_app(|a| a.add_demo_plugin());
+    }
+    if std::env::args().any(|a| a == "--dev-demo-macros") {
+        with_app(|a| a.add_demo_macros());
+    }
+    if std::env::args().any(|a| a == "--dev-macro-edit") {
+        with_app(|a| a.mu.editing = true);
     }
     if std::env::args().any(|a| a == "--dev-patchbay") {
         ui.global::<Store>().set_mx_view(1);
@@ -1532,6 +1544,7 @@ fn main() -> Result<(), slint::PlatformError> {
     effects::connect(&store);
     presets_ui::connect(&store);
     plugins_ui::connect(&store);
+    macros_ui::connect(&store);
     fx_live::connect(&store);
     record_ui::connect(&store);
     store.on_page_changed(|p| {
