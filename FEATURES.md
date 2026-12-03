@@ -11,7 +11,9 @@ Status values: Not started · In development · Experimental · Implemented · T
 | Format conversion through Windows (rate/channels) | Implemented | Used for the 44.1 kHz Scarlett output |
 | MMCSS "Pro Audio" scheduling | Implemented | |
 | Multiple simultaneous output devices with drift correction | Implemented | Bridge simulated at ±100 ppm; not yet run on two real devices at once |
-| Input channel selection (auto / mono N / stereo pair) | Tested | Unit-tested mapping |
+| Input channel selection | Tested | Audio page: auto, one channel, a pair, two channels mixed to mono, or "Custom…": any channels summed into left and right (a grid of L/R switches per device channel). Unit-tested mapping; the grid checked on screen |
+| Output channel selection | Tested | Audio page, for devices with more than two channels: which pair a bus plays into (e.g. an interface's second headphone output on 3/4), or "Custom…": left and right to any channels (both to one channel gives the mono mix). Several buses can share one device on different channels. Unit-tested mapping |
+| All of a device's channels when Windows converts its rate | Implemented | A multichannel device whose own rate differs from the engine's now opens with all its channels (it used to be cut to stereo, so channels 3 and up couldn't be picked) |
 | Device plug/unplug and default-change recovery | Implemented | Not yet exercised by unplugging hardware |
 | Crash-safe config with backup | Tested | Save on change (1 s debounce) and on shutdown |
 | Engine restart without losing settings | Tested | `restart_audio` request and watchdog restart |

@@ -57,6 +57,8 @@ fn channels_suffix(c: InputChannels) -> String {
         InputChannels::Auto => String::new(),
         InputChannels::Mono { ch } => format!(" · In {}", ch + 1),
         InputChannels::Stereo { left, right } => format!(" · {}/{}", left + 1, right + 1),
+        InputChannels::Mix { left, right } if left == right => format!(" · In {}", crate::channels_ui::mask_label(left)),
+        InputChannels::Mix { left, right } => format!(" · {}/{}", crate::channels_ui::mask_label(left), crate::channels_ui::mask_label(right)),
     }
 }
 
@@ -105,7 +107,7 @@ pub fn source_label(s: &StripConfig, cfg: &MixerConfig, devices: &[DeviceInfo]) 
 pub fn output_label(b: &BusConfig, cfg: &MixerConfig, devices: &[DeviceInfo]) -> String {
     match &b.output {
         BusOutput::None => "No device".to_string(),
-        BusOutput::Device { device_id } => device_name(devices, Flow::Render, device_id.as_deref()),
+        BusOutput::Device { device_id, .. } => device_name(devices, Flow::Render, device_id.as_deref()),
         BusOutput::Cable { cable, first_channel } => {
             let c = cfg.virtual_devices.cable(*cable);
             let pair = c.map(|c| pair_label(*first_channel, c.channels)).unwrap_or_default();

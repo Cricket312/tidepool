@@ -65,7 +65,32 @@ pub enum InputChannels {
     Mono { ch: u16 },
     /// Any two channels as left and right.
     Stereo { left: u16, right: u16 },
+    /// Each side is the sum of the device channels in its bit mask (bit 0
+    /// = channel 1), e.g. a microphone and an instrument on inputs 1 and 2
+    /// as one mono source.
+    Mix { left: u32, right: u32 },
 }
+
+/// Which device channels a bus plays into.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum OutputChannels {
+    /// Left and right to the first two channels (their mix to a mono
+    /// device); other channels silent.
+    #[default]
+    Auto,
+    /// Left and right to channels `first` and `first + 1` (0-based), e.g.
+    /// an interface's second headphone output on 3-4.
+    Pair { first: u16 },
+    /// Left to every channel in `left`, right to every one in `right` (bit
+    /// masks, bit 0 = channel 1); a channel in both gets the mono mix.
+    Map { left: u32, right: u32 },
+}
+
+fn is_auto_out(c: &OutputChannels) -> bool {
+    *c == OutputChannels::Auto
+}
+
 
 /// Where a strip's audio comes from.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -117,6 +142,16 @@ impl StripSource {
 }
 
 impl BusOutput {
+    /// A playback device (None: the Windows default), channels 1-2.
+    pub fn device(device_id: Option<String>) -> Self {
+        BusOutput::Device { device_id, channels: OutputChannels::Auto }
+    }
+
+    /// Follows the Windows default playback device.
+    pub fn is_default_device(&self) -> bool {
+        matches!(self, BusOutput::Device { device_id: None, .. })
+    }
+
     /// Channels 1-2 of a cable.
     pub fn cable(cable: CableId) -> Self {
         BusOutput::Cable { cable, first_channel: 0 }
@@ -139,7 +174,11 @@ pub enum BusOutput {
     None,
     /// A Windows render endpoint. `device_id: None` follows the Windows default
     /// playback device.
-    Device { device_id: Option<String> },
+    Device {
+        device_id: Option<String>,
+        #[serde(default, skip_serializing_if = "is_auto_out")]
+        channels: OutputChannels,
+    },
     /// The recording side of a virtual cable: apps that record from the
     /// cable's microphone hear this bus (e.g. Discord's input). On a
     /// multichannel cable the bus fills channels `first_channel` and
@@ -328,6 +367,7 @@ impl CableConfig {
             InputChannels::Auto => true,
             InputChannels::Mono { ch } => ch < self.channels,
             InputChannels::Stereo { left, right } => left < self.channels && right < self.channels,
+            InputChannels::Mix { left, right } => (left | right) != 0 && (left | right) >> self.channels.min(32) == 0,
         }
     }
 
@@ -896,7 +936,7 @@ impl MixerConfig {
             macros: Vec::new(),
             next_id: 1,
         };
-        c.apply(&Command::AddBus { name: Some("A1 Main".into()), output: Some(BusOutput::Device { device_id: None }) }).ok();
+        c.apply(&Command::AddBus { name: Some("A1 Main".into()), output: Some(BusOutput::device(None)) }).ok();
         c.apply(&Command::AddBus { name: Some("A2".into()), output: Some(BusOutput::None) }).ok();
         c.apply(&Command::AddStrip { name: Some("Microphone".into()), source: Some(StripSource::Input { device_id: None, channels: InputChannels::Mono { ch: 0 } }) }).ok();
         c.apply(&Command::AddStrip { name: Some("Input 2".into()), source: Some(StripSource::None) }).ok();
@@ -1791,6 +1831,11 @@ impl MixerConfig {
 
     /// Refuse a cable channel pair the cable doesn't have.
     fn check_output(&self, output: &BusOutput) -> Result<(), String> {
+        match output {
+            BusOutput::Device { channels: OutputChannels::Map { left: 0, right: 0 }, .. } => return Err("pick at least one channel".into()),
+            BusOutput::Device { channels: OutputChannels::Pair { first }, .. } if *first > 30 => return Err("a device has at most 32 channels".into()),
+            _ => {}
+        }
         if let BusOutput::Cable { cable, first_channel } = output {
             if let Some(c) = self.virtual_devices.cable(*cable) {
                 if !c.has_pair(*first_channel) {
@@ -2017,6 +2062,11 @@ impl MixerConfig {
 /// Sources Tidepool refuses: capturing its own processes would loop its
 /// output back into itself.
 fn check_source(source: &StripSource) -> Result<(), String> {
+    if let StripSource::Input { channels: InputChannels::Mix { left, right }, .. } | StripSource::Cable { channels: InputChannels::Mix { left, right }, .. } = source {
+        if left | right == 0 {
+            return Err("pick at least one channel".into());
+        }
+    }
     if let StripSource::App { process } = source {
         let p = process.trim().to_ascii_lowercase();
         let p = p.strip_suffix(".exe").unwrap_or(&p);
@@ -2605,5 +2655,34 @@ mod tests {
         };
         let j = serde_json::to_string(&cmd).unwrap();
         assert_eq!(serde_json::from_str::<Command>(&j).unwrap(), cmd);
+    }
+
+    #[test]
+    fn channel_maps() {
+        let mut c = MixerConfig::default_layout();
+        let (s, b) = (c.strips[0].id, c.buses[0].id);
+        // Inputs: any channels summed per side.
+        let mix = StripSource::Input { device_id: None, channels: InputChannels::Mix { left: 0b11, right: 0b11 } };
+        c.apply(&Command::SetStripSource { strip: s, source: mix.clone() }).unwrap();
+        assert_eq!(serde_json::to_string(&mix).unwrap(), r#"{"type":"input","device_id":null,"channels":{"mode":"mix","left":3,"right":3}}"#);
+        let none = StripSource::Input { device_id: None, channels: InputChannels::Mix { left: 0, right: 0 } };
+        assert!(c.apply(&Command::SetStripSource { strip: s, source: none }).is_err());
+        // Outputs: a pair or a free map; old configs have neither.
+        let pair = BusOutput::Device { device_id: None, channels: OutputChannels::Pair { first: 2 } };
+        c.apply(&Command::SetBusOutput { bus: b, output: pair.clone() }).unwrap();
+        assert_eq!(serde_json::to_string(&pair).unwrap(), r#"{"type":"device","device_id":null,"channels":{"mode":"pair","first":2}}"#);
+        assert_eq!(serde_json::to_string(&BusOutput::device(None)).unwrap(), r#"{"type":"device","device_id":null}"#);
+        assert_eq!(serde_json::from_str::<BusOutput>(r#"{"type":"device","device_id":null}"#).unwrap(), BusOutput::device(None));
+        let empty = BusOutput::Device { device_id: None, channels: OutputChannels::Map { left: 0, right: 0 } };
+        assert!(c.apply(&Command::SetBusOutput { bus: b, output: empty }).is_err());
+        assert!(c.apply(&Command::SetBusOutput { bus: b, output: BusOutput::Device { device_id: None, channels: OutputChannels::Pair { first: 40 } } }).is_err());
+        let map = BusOutput::Device { device_id: None, channels: OutputChannels::Map { left: 0b0101, right: 0b1010 } };
+        c.apply(&Command::SetBusOutput { bus: b, output: map }).unwrap();
+        assert!(c.bus(b).unwrap().output.is_default_device());
+        // A cable reads only channels it has.
+        c.apply(&Command::AddCable { name: Some("Two".into()), model: None }).unwrap();
+        let cable = c.virtual_devices.cables[0].clone();
+        assert!(cable.has_channels(InputChannels::Mix { left: 0b01, right: 0b10 }));
+        assert!(!cable.has_channels(InputChannels::Mix { left: 0b100, right: 0 }));
     }
 }

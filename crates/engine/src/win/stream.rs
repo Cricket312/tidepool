@@ -66,6 +66,35 @@ pub(crate) unsafe fn is_float32(fmt: *const WAVEFORMATEX) -> bool {
     false
 }
 
+/// Float32 with `channels` channels at `sample_rate` (speaker `mask`).
+pub(crate) fn float_format(sample_rate: u32, channels: u16, mask: u32) -> WAVEFORMATEXTENSIBLE {
+    let block = 4 * channels as u32;
+    WAVEFORMATEXTENSIBLE {
+        Format: WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_EXTENSIBLE as u16,
+            nChannels: channels,
+            nSamplesPerSec: sample_rate,
+            nAvgBytesPerSec: sample_rate * block,
+            nBlockAlign: block as u16,
+            wBitsPerSample: 32,
+            cbSize: 22,
+        },
+        Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: 32 },
+        dwChannelMask: mask,
+        SubFormat: KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
+    }
+}
+
+/// The speaker mask of a mix format (0 if it has none).
+unsafe fn channel_mask(fmt: *const WAVEFORMATEX) -> u32 {
+    let f: WAVEFORMATEX = ptr::read_unaligned(fmt);
+    if f.wFormatTag as u32 == WAVE_FORMAT_EXTENSIBLE && f.cbSize >= 22 {
+        ptr::read_unaligned(fmt as *const WAVEFORMATEXTENSIBLE).dwChannelMask
+    } else {
+        0
+    }
+}
+
 pub(crate) fn float_stereo_format(sample_rate: u32) -> WAVEFORMATEXTENSIBLE {
     WAVEFORMATEXTENSIBLE {
         Format: WAVEFORMATEX {
@@ -103,7 +132,7 @@ pub fn open_native_rate(dev: &IMMDevice, want_low_latency: bool) -> Result<Strea
         let r = if is_float32(mix) {
             open_native(dev, client, mix, mix_val.nChannels as usize, rate, want_low_latency)
         } else {
-            open_converted(client, rate)
+            open_converted(dev, client, rate, mix)
         };
         CoTaskMemFree(Some(mix as _));
         r
@@ -119,7 +148,7 @@ pub fn open(dev: &IMMDevice, sample_rate: u32, want_low_latency: bool) -> Result
         let r = if native {
             open_native(dev, client, mix, mix_val.nChannels as usize, sample_rate, want_low_latency)
         } else {
-            open_converted(client, sample_rate)
+            open_converted(dev, client, sample_rate, mix)
         };
         CoTaskMemFree(Some(mix as _));
         r
@@ -151,7 +180,19 @@ unsafe fn open_native(
     finish(client, channels, sample_rate, None, false)
 }
 
-unsafe fn open_converted(client: IAudioClient, sample_rate: u32) -> Result<Stream> {
+/// Ask Windows to convert to float32 at `sample_rate`. A device with more
+/// than two channels keeps them all (so any of its channels can be picked),
+/// falling back to stereo if Windows won't convert that layout.
+unsafe fn open_converted(dev: &IMMDevice, mut client: IAudioClient, sample_rate: u32, mix: *const WAVEFORMATEX) -> Result<Stream> {
+    let m: WAVEFORMATEX = ptr::read_unaligned(mix);
+    if m.nChannels > 2 {
+        let fmt = float_format(sample_rate, m.nChannels, channel_mask(mix));
+        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &fmt.Format, None).is_ok() {
+            return finish(client, m.nChannels as usize, sample_rate, None, true);
+        }
+        client = dev.Activate(CLSCTX_ALL, None)?;
+    }
     let fmt = float_stereo_format(sample_rate);
     client.Initialize(
         AUDCLNT_SHAREMODE_SHARED,
@@ -222,6 +263,38 @@ pub fn stereo_to_device(stereo: &[f32], dst: &mut [f32], channels: usize) {
                 d[0] = s[0];
                 d[1] = s[1];
                 d[2..].fill(0.0);
+            }
+        }
+    }
+}
+
+/// Engine stereo to a device buffer of `channels` channels, as a bus's
+/// channel map says. A pair past the device's channels uses its last two.
+pub fn stereo_to_device_map(stereo: &[f32], dst: &mut [f32], channels: usize, map: tidepool_proto::model::OutputChannels) {
+    use tidepool_proto::model::OutputChannels;
+    match map {
+        OutputChannels::Auto => stereo_to_device(stereo, dst, channels),
+        _ if channels < 2 => stereo_to_device(stereo, dst, channels),
+        OutputChannels::Pair { first } => {
+            let first = (first as usize).min(channels - 2);
+            for (d, s) in dst.chunks_exact_mut(channels).zip(stereo.chunks_exact(2)) {
+                d.fill(0.0);
+                d[first] = s[0];
+                d[first + 1] = s[1];
+            }
+        }
+        OutputChannels::Map { left, right } => {
+            let n = channels.min(32);
+            for (d, s) in dst.chunks_exact_mut(channels).zip(stereo.chunks_exact(2)) {
+                d.fill(0.0);
+                for (c, x) in d[..n].iter_mut().enumerate() {
+                    *x = match (left >> c & 1 != 0, right >> c & 1 != 0) {
+                        (true, true) => 0.5 * (s[0] + s[1]),
+                        (true, false) => s[0],
+                        (false, true) => s[1],
+                        _ => 0.0,
+                    };
+                }
             }
         }
     }
@@ -344,6 +417,22 @@ pub fn map_to_stereo(src: &[f32], channels: usize, map: tidepool_proto::model::I
                 d[1] = f[r];
             }
         }
+        InputChannels::Mix { left, right } => {
+            let n = channels.min(32);
+            for (d, f) in stereo.chunks_exact_mut(2).zip(src.chunks_exact(channels)) {
+                let (mut l, mut r) = (0.0, 0.0);
+                for (c, x) in f[..n].iter().enumerate() {
+                    if left >> c & 1 != 0 {
+                        l += x;
+                    }
+                    if right >> c & 1 != 0 {
+                        r += x;
+                    }
+                }
+                d[0] = l;
+                d[1] = r;
+            }
+        }
     }
 }
 
@@ -363,6 +452,32 @@ mod map_tests {
         assert_eq!(out, [0.3, 0.4, 0.7, 0.8]);
         map_to_stereo(&src, 4, InputChannels::Mono { ch: 9 }, &mut out);
         assert_eq!(out, [0.4, 0.4, 0.8, 0.8]);
+        // Inputs 1 and 2 summed as one mono source; 3 left, 1+4 right.
+        map_to_stereo(&src, 4, InputChannels::Mix { left: 0b0011, right: 0b0011 }, &mut out);
+        assert!(out.iter().zip([0.3, 0.3, 1.1, 1.1]).all(|(a, b)| (a - b).abs() < 1e-6), "{out:?}");
+        map_to_stereo(&src, 4, InputChannels::Mix { left: 0b0100, right: 0b1001 }, &mut out);
+        assert!(out.iter().zip([0.3, 0.5, 0.7, 1.3]).all(|(a, b)| (a - b).abs() < 1e-6), "{out:?}");
+    }
+
+    #[test]
+    fn output_maps() {
+        use tidepool_proto::model::OutputChannels;
+        let st = [0.5, -0.5, 0.25, 0.75];
+        let mut four = [9.0f32; 8];
+        stereo_to_device_map(&st, &mut four, 4, OutputChannels::Pair { first: 2 });
+        assert_eq!(four, [0.0, 0.0, 0.5, -0.5, 0.0, 0.0, 0.25, 0.75]);
+        // A pair past the end: the last two channels.
+        stereo_to_device_map(&st, &mut four, 4, OutputChannels::Pair { first: 6 });
+        assert_eq!(four, [0.0, 0.0, 0.5, -0.5, 0.0, 0.0, 0.25, 0.75]);
+        // Left to 1 and 3, right to 2 and 3: channel 3 gets the mono mix.
+        stereo_to_device_map(&st, &mut four, 4, OutputChannels::Map { left: 0b0101, right: 0b0110 });
+        assert_eq!(four, [0.5, -0.5, 0.0, 0.0, 0.25, 0.75, 0.5, 0.0]);
+        let mut two = [0.0f32; 4];
+        stereo_to_device_map(&st, &mut two, 2, OutputChannels::Auto);
+        assert_eq!(two, st);
+        let mut mono = [0.0f32; 2];
+        stereo_to_device_map(&st, &mut mono, 1, OutputChannels::Pair { first: 0 });
+        assert_eq!(mono, [0.0, 0.5]);
     }
 }
 

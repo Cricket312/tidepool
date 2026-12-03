@@ -69,7 +69,9 @@ Each stream reports its underruns, overruns and current cushion (`bridge_ms`, in
 ## WASAPI stream strategy
 
 1. Mix format is float32 at the engine rate: use it natively. With `low_latency` on, ask IAudioClient3 for a period near 5 ms, aligned to the device's fundamental period.
-2. Otherwise: request float32 stereo and let Windows convert, at the default period of about 10 ms.
+2. Otherwise: request float32 at the engine rate and let Windows convert, at the default period of about 10 ms. A device with more than two channels keeps all of them (falling back to stereo if Windows won't convert that layout), so any of its channels can be picked.
+
+Channels: an input strip turns the device's frames into stereo by its `InputChannels` (one channel, a pair, or bit masks summed per side; `map_to_stereo`); a bus writes its stereo into the device's channels by its `OutputChannels` (the first pair, any pair, or bit masks per side, a channel in both getting the mono mix; `stereo_to_device_map`), with every other channel silent. Two buses on different channels of one device are two shared-mode streams, which Windows mixes, so they don't disturb each other.
 
 Event-driven shared mode throughout. Exclusive mode (lower output latency, but other apps can't use the device) and ASIO are planned.
 

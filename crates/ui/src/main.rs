@@ -10,6 +10,7 @@ mod prefs;
 mod effects;
 mod fx_live;
 mod files;
+mod channels_ui;
 mod macros_ui;
 mod plugins_ui;
 mod presets_ui;
@@ -81,6 +82,8 @@ struct App {
     plug_picking: bool,
     /// The Macros page.
     mu: macros_ui::MacroUi,
+    /// The Audio page's open "Custom…" channel grid.
+    chan_edit: Option<channels_ui::ChanEdit>,
     /// The drawn patchbay, for hit-testing.
     pb: routing::Layout,
     prefs: prefs::Prefs,
@@ -182,6 +185,7 @@ impl App {
         }
         self.refresh_inspector();
         self.refresh_devices_page();
+        self.refresh_chan_edit();
     }
 
     fn selected_eq(&self) -> Option<tidepool_proto::model::EqConfig> {
@@ -400,19 +404,6 @@ impl App {
         .max(1)
     }
 
-    fn channel_choices(n: u16) -> Vec<(String, InputChannels)> {
-        let mut v = vec![("Auto".to_string(), InputChannels::Auto)];
-        for c in 0..n {
-            v.push((format!("Mono · input {}", c + 1), InputChannels::Mono { ch: c }));
-        }
-        let mut c = 0;
-        while c + 1 < n {
-            v.push((format!("Stereo · {}/{}", c + 1, c + 2), InputChannels::Stereo { left: c, right: c + 1 }));
-            c += 2;
-        }
-        v
-    }
-
     fn refresh_devices_page(&mut self) {
         let Some(ui) = self.ui() else { return };
         let Some(cfg) = &self.config else { return };
@@ -449,8 +440,8 @@ impl App {
                         None,
                     ),
                 };
-                let choices = if chans.is_some() { Self::channel_choices(self.device_channels(dev_id)) } else { Vec::new() };
-                let ch_current = chans.and_then(|c| choices.iter().position(|(_, x)| *x == c)).map(|i| i as i32).unwrap_or(-1);
+                let choices = if chans.is_some() { channels_ui::input_choices(self.device_channels(dev_id)) } else { Vec::new() };
+                let ch_current = chans.map(|c| channels_ui::index_of(&choices, &c)).unwrap_or(-1);
                 // The engine reports a stream status for device, cable and app inputs, in strip order.
                 let has_stream = matches!(s.source, StripSource::Input { .. } | StripSource::Cable { .. } | StripSource::App { .. });
                 let st = if has_stream { in_status.next() } else { None };
@@ -476,8 +467,8 @@ impl App {
             .map(|b| {
                 let current = match &b.output {
                     BusOutput::None => 0,
-                    BusOutput::Device { device_id: None } => 1,
-                    BusOutput::Device { device_id: Some(id) } => {
+                    BusOutput::Device { device_id: None, .. } => 1,
+                    BusOutput::Device { device_id: Some(id), .. } => {
                         outputs.iter().position(|(_, o)| matches!(o, OutputChoice::Device(x) if x == id)).unwrap_or(0) as i32
                     }
                     BusOutput::Cable { cable, first_channel } => {
@@ -485,13 +476,21 @@ impl App {
                     }
                 };
                 let st = if matches!(b.output, BusOutput::None) { None } else { out_status.next() };
+                let (ch_items, ch_current) = match &b.output {
+                    BusOutput::Device { device_id, channels } => {
+                        let choices = channels_ui::output_choices(self.device_channels_for(Flow::Render, device_id.as_deref()));
+                        let cur = channels_ui::index_of(&choices, channels);
+                        (choices.into_iter().map(|(n, _)| SharedString::from(n)).collect::<Vec<_>>(), cur)
+                    }
+                    _ => (Vec::new(), -1),
+                };
                 DevRow {
                     id: b.id as i32,
                     name: b.name.clone().into(),
                     color: view::color(&b.color),
                     current,
-                    channel_items: ModelRc::default(),
-                    channel_current: -1,
+                    channel_items: ModelRc::new(VecModel::from(ch_items)),
+                    channel_current: ch_current,
                     status: st
                         .map(|st| {
                             st.error
@@ -1030,6 +1029,7 @@ fn main() -> Result<(), slint::PlatformError> {
             plugin_list: Default::default(),
             plug_picking: false,
             mu: Default::default(),
+            chan_edit: None,
             fx_note: String::new(),
             presets_note: String::new(),
             pb: Default::default(),
@@ -1063,6 +1063,22 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     if std::env::args().any(|a| a == "--dev-demo-macros") {
         with_app(|a| a.add_demo_macros());
+    }
+    // --dev-chan strip:ID|bus:ID: the Audio page's channel grid open for it.
+    if let Some(sel) = arg("--dev-chan") {
+        let (kind, id) = sel.split_once(':').map(|(k, i)| (k.to_string(), i.parse::<u32>().ok())).unwrap_or_default();
+        with_app(|a| {
+            // A demo strip on the default recording device, mono input 1 and 2 mixed.
+            if let (true, "strip", Some(sid), Some(cfg)) = (a.demo, kind.as_str(), id, a.config.as_mut()) {
+                let source = StripSource::Input { device_id: None, channels: InputChannels::Mix { left: 0b11, right: 0b11 } };
+                let _ = cfg.apply(&Command::SetStripSource { strip: sid, source });
+            }
+            a.chan_edit = match (kind.as_str(), id) {
+                ("strip", Some(id)) => Some(channels_ui::ChanEdit::Strip(id)),
+                ("bus", Some(id)) => Some(channels_ui::ChanEdit::Bus(id)),
+                _ => None,
+            }
+        });
     }
     if std::env::args().any(|a| a == "--dev-macro-edit") {
         with_app(|a| a.mu.editing = true);
@@ -1297,9 +1313,24 @@ fn main() -> Result<(), slint::PlatformError> {
     store.on_strip_channels(|id, idx| {
         with_app(|a| {
             let Some(StripSource::Input { device_id, .. }) = a.strip(id).map(|s| s.source.clone()) else { return };
-            let choices = App::channel_choices(a.device_channels(device_id.as_deref()));
-            if let Some((_, ch)) = choices.get(idx.max(0) as usize) {
-                a.cmd(Command::SetStripSource { strip: id as u32, source: StripSource::Input { device_id, channels: *ch } });
+            let n = a.device_channels(device_id.as_deref());
+            let current = match a.strip(id).map(|s| &s.source) {
+                Some(StripSource::Input { channels, .. }) => *channels,
+                _ => InputChannels::Auto,
+            };
+            match channels_ui::input_choices(n).get(idx.max(0) as usize) {
+                Some((_, Some(ch))) => {
+                    a.chan_edit = None;
+                    a.cmd(Command::SetStripSource { strip: id as u32, source: StripSource::Input { device_id, channels: *ch } });
+                }
+                Some((_, None)) => {
+                    // Custom: start from the channels it takes now.
+                    a.chan_edit = Some(channels_ui::ChanEdit::Strip(id as u32));
+                    let (left, right) = channels_ui::input_masks(current, n);
+                    a.cmd(Command::SetStripSource { strip: id as u32, source: StripSource::Input { device_id, channels: InputChannels::Mix { left, right } } });
+                    a.refresh_chan_edit();
+                }
+                None => {}
             }
         });
     });
@@ -1309,8 +1340,8 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some((_, o)) = choices.get(idx.max(0) as usize) {
                 let output = match o {
                     OutputChoice::None => BusOutput::None,
-                    OutputChoice::Default => BusOutput::Device { device_id: None },
-                    OutputChoice::Device(d) => BusOutput::Device { device_id: Some(d.clone()) },
+                    OutputChoice::Default => BusOutput::device(None),
+                    OutputChoice::Device(d) => BusOutput::device(Some(d.clone())),
                     OutputChoice::Cable(c, f) => BusOutput::Cable { cable: *c, first_channel: *f },
                 };
                 a.cmd(Command::SetBusOutput { bus: id as u32, output });
@@ -1545,6 +1576,7 @@ fn main() -> Result<(), slint::PlatformError> {
     presets_ui::connect(&store);
     plugins_ui::connect(&store);
     macros_ui::connect(&store);
+    channels_ui::connect(&store);
     fx_live::connect(&store);
     record_ui::connect(&store);
     store.on_page_changed(|p| {

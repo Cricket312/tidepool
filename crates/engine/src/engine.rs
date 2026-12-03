@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::WaitForMultipleObjects;
 
 use tidepool_proto::ipc::{EngineStatus, Flow, MeterFrame, StreamStatus};
 use tidepool_proto::model::{
-    BusOutput, CableTap, Command, EngineSettings, InputChannels, MixerConfig, OutputLatency, StripSource, Target,
+    BusOutput, CableTap, Command, EngineSettings, InputChannels, MixerConfig, OutputChannels, OutputLatency, StripSource, Target,
 };
 
 use crate::bridge::{bridge, bridge_rates, BridgeConsumer, BridgeProducer, BridgeShared};
@@ -134,8 +134,8 @@ enum InputKey {
 
 #[derive(Clone, Debug, PartialEq)]
 enum OutputKey {
-    Main { dev: Option<String> },
-    Device { dev: Option<String> },
+    Main { dev: Option<String>, map: OutputChannels },
+    Device { dev: Option<String>, map: OutputChannels },
     Cable { cable: u32, first_channel: u16 },
 }
 
@@ -276,7 +276,7 @@ struct Built {
     sinks: Vec<BusSink>,
     strip_moves: Vec<(usize, usize)>,
     bus_moves: Vec<(usize, usize)>,
-    main: Option<(Option<String>, String, StatusSlot)>,
+    main: Option<(Option<String>, String, StatusSlot, OutputChannels)>,
 }
 
 impl Engine {
@@ -380,8 +380,8 @@ impl Engine {
 
     fn main_key(config: &MixerConfig, defaults: &DefaultOverride) -> Option<(u32, OutputKey)> {
         config.buses.iter().find_map(|b| match &b.output {
-            BusOutput::Device { device_id } => {
-                Some((b.id, OutputKey::Main { dev: device_id.clone().or_else(|| defaults.render.clone()) }))
+            BusOutput::Device { device_id, channels } => {
+                Some((b.id, OutputKey::Main { dev: device_id.clone().or_else(|| defaults.render.clone()), map: *channels }))
             }
             _ => None,
         })
@@ -575,9 +575,10 @@ impl Engine {
         for (ni, b) in config.buses.iter().enumerate() {
             let is_main = main.as_ref().is_some_and(|(id, _)| *id == b.id);
             let key = match &b.output {
-                BusOutput::Device { device_id } => {
+                BusOutput::Device { device_id, channels } => {
                     let dev = device_id.clone().or_else(|| defaults.render.clone());
-                    Some(if is_main { OutputKey::Main { dev } } else { OutputKey::Device { dev } })
+                    let map = *channels;
+                    Some(if is_main { OutputKey::Main { dev, map } } else { OutputKey::Device { dev, map } })
                 }
                 BusOutput::Cable { cable, first_channel } => Some(OutputKey::Cable { cable: *cable, first_channel: *first_channel }),
                 BusOutput::None => None,
@@ -615,19 +616,19 @@ impl Engine {
             }
             let status = StreamStatus { name: b.name.clone(), clock_master: is_main, ..Default::default() };
             match key.clone() {
-                OutputKey::Main { dev } => {
+                OutputKey::Main { dev, map } => {
                     let slot = self.base.new_slot(status);
-                    built.main = Some((dev, b.name.clone(), slot));
+                    built.main = Some((dev, b.name.clone(), slot, map));
                     built.sinks.push(BusSink::Main);
                     outputs.push(OutputStream { bus: b.id, key: Some(key), slot, stop: None, thread: None, bridge: None });
                 }
-                OutputKey::Device { dev } => {
+                OutputKey::Device { dev, map } => {
                     let sh = self.base.for_stream();
                     let slot = sh.new_slot(status);
                     let (prod, cons) = bridge(sr, sr as usize, margin_frames(sr), win::now_ns);
                     let br = prod.shared().clone();
                     let (stop, name) = (sh.stop.clone(), b.name.clone());
-                    let thread = spawn("tp-output", move || secondary_output_thread(sh, slot, name, dev, cons));
+                    let thread = spawn("tp-output", move || secondary_output_thread(sh, slot, name, dev, map, cons));
                     built.sinks.push(BusSink::Bridge(prod));
                     outputs.push(OutputStream { bus: b.id, key: Some(key), slot, stop: Some(stop), thread: Some(thread), bridge: Some(br) });
                 }
@@ -1084,14 +1085,14 @@ fn report_open(sh: &Shared, slot: StatusSlot, s: &stream::Stream, name: &str, de
 }
 
 /// Main clock: runs the mixer from the main output device's event.
-fn clock_thread(sh: Shared, stats: Arc<RtStats>, mut mixer: Mixer, main: Option<(Option<String>, String, StatusSlot)>, mut port: SwapPort) {
+fn clock_thread(sh: Shared, stats: Arc<RtStats>, mut mixer: Mixer, main: Option<(Option<String>, String, StatusSlot, OutputChannels)>, mut port: SwapPort) {
     let _com = ComGuard::init();
     let _mmcss = MmcssGuard::pro_audio();
-    if let Some((dev, name, slot)) = main {
+    if let Some((dev, name, slot, map)) = main {
         match open_device(Flow::Render, dev.as_deref(), sh.sample_rate, sh.low_latency) {
             Ok((s, dev_name, dev_id)) => {
                 report_open(&sh, slot, &s, &dev_name, &dev_id);
-                if let Err(e) = unsafe { run_clock_render(&sh, &stats, &mut mixer, &s, &mut port) } {
+                if let Err(e) = unsafe { run_clock_render(&sh, &stats, &mut mixer, &s, &mut port, map) } {
                     sh.fail(slot, &name, win::describe(&e));
                 } else if !sh.stop.load(Ordering::Relaxed) {
                     sh.fail(slot, &name, "device stopped responding".into());
@@ -1110,7 +1111,7 @@ fn clock_thread(sh: Shared, stats: Arc<RtStats>, mut mixer: Mixer, main: Option<
 
 /// Returns Ok(()) on stop request or stall (caller distinguishes), Err on a
 /// WASAPI error.
-unsafe fn run_clock_render(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, s: &stream::Stream, port: &mut SwapPort) -> win::Result<()> {
+unsafe fn run_clock_render(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, s: &stream::Stream, port: &mut SwapPort, map: OutputChannels) -> win::Result<()> {
     let render: IAudioRenderClient = s.client.GetService()?;
     // Prefill with silence so the first wakeup has a full cushion.
     render.GetBuffer(s.buffer_frames)?;
@@ -1142,7 +1143,7 @@ unsafe fn run_clock_render(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, s: &
             let out = mixer.process(n);
             let d = &mut dst[done * ch..(done + n) * ch];
             match out {
-                Some(o) => stream::stereo_to_device(o, d, ch),
+                Some(o) => stream::stereo_to_device_map(o, d, ch, map),
                 None => d.fill(0.0),
             }
             stats.record(n, (win::now_ns() - t0).max(0) as u64);
@@ -1196,7 +1197,7 @@ fn capture_thread(
                 Ok(()) => {}
             }
         }
-        Err(e) => sh.fail(slot, &name, format!("{e}")),
+        Err(e) => sh.fail(slot, &name, win::describe(&e)),
     }
     prod.set_alive(false);
 }
@@ -1240,13 +1241,13 @@ unsafe fn run_capture(sh: &Shared, s: &stream::Stream, map: InputChannels, prod:
     Ok(())
 }
 
-fn secondary_output_thread(sh: Shared, slot: StatusSlot, name: String, dev: Option<String>, mut cons: BridgeConsumer) {
+fn secondary_output_thread(sh: Shared, slot: StatusSlot, name: String, dev: Option<String>, map: OutputChannels, mut cons: BridgeConsumer) {
     let _com = ComGuard::init();
     let _mmcss = MmcssGuard::pro_audio();
     match open_device(Flow::Render, dev.as_deref(), sh.sample_rate, sh.low_latency) {
         Ok((s, dev_name, dev_id)) => {
             report_open(&sh, slot, &s, &dev_name, &dev_id);
-            let r = unsafe { run_secondary(&sh, &s, &mut cons) };
+            let r = unsafe { run_secondary(&sh, &s, &mut cons, map) };
             unsafe {
                 let _ = s.client.Stop();
             }
@@ -1256,11 +1257,11 @@ fn secondary_output_thread(sh: Shared, slot: StatusSlot, name: String, dev: Opti
                 Ok(()) => {}
             }
         }
-        Err(e) => sh.fail(slot, &name, format!("{e}")),
+        Err(e) => sh.fail(slot, &name, win::describe(&e)),
     }
 }
 
-unsafe fn run_secondary(sh: &Shared, s: &stream::Stream, cons: &mut BridgeConsumer) -> win::Result<()> {
+unsafe fn run_secondary(sh: &Shared, s: &stream::Stream, cons: &mut BridgeConsumer, map: OutputChannels) -> win::Result<()> {
     let render: IAudioRenderClient = s.client.GetService()?;
     render.GetBuffer(s.buffer_frames)?;
     render.ReleaseBuffer(s.buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
@@ -1280,7 +1281,7 @@ unsafe fn run_secondary(sh: &Shared, s: &stream::Stream, cons: &mut BridgeConsum
         cons.pull(tmp);
         let ptr = render.GetBuffer(avail as u32)? as *mut f32;
         let dst = std::slice::from_raw_parts_mut(ptr, avail * ch);
-        stream::stereo_to_device(tmp, dst, ch);
+        stream::stereo_to_device_map(tmp, dst, ch, map);
         render.ReleaseBuffer(avail as u32, 0)?;
     }
     Ok(())

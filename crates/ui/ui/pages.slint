@@ -139,13 +139,47 @@ component DeviceLine inherits Rectangle {
                 }
             }
         }
-        if root.is-input : VerticalLayout {
+        if root.dev.channel-items.length > 0 : VerticalLayout {
             alignment: center;
             width: 150px;
             Dropdown {
                 items: root.dev.channel-items;
                 current: root.dev.channel-current;
-                selected(i) => { Store.strip-channels(root.dev.id, i); }
+                selected(i) => {
+                    if (root.is-input) { Store.strip-channels(root.dev.id, i); } else { Store.bus-channels(root.dev.id, i); }
+                }
+            }
+        }
+        if !root.is-input && root.dev.channel-items.length == 0 : Rectangle { width: 150px; }
+    }
+}
+
+// Left/right switches per device channel ("Custom…" channels).
+component ChanGrid inherits Card {
+    VerticalLayout {
+        padding: Theme.s3;
+        spacing: Theme.s2;
+        HorizontalLayout {
+            spacing: Theme.s2;
+            Text { text: Store.chan-edit-title; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+            GhostButton { label: "Done"; clicked => { Store.chan-edit-close(); } }
+        }
+        Text { text: Store.chan-edit-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "Ch"; color: Theme.text-3; font-size: Theme.f-xs; height: 16px; }
+                Text { text: "L"; color: Theme.text-2; font-size: Theme.f-sm; height: 26px; vertical-alignment: center; }
+                Text { text: "R"; color: Theme.text-2; font-size: Theme.f-sm; height: 26px; vertical-alignment: center; }
+            }
+            for c[i] in Store.chan-cells : VerticalLayout {
+                spacing: 4px;
+                width: 34px;
+                Text { text: c.label; color: Theme.text-3; font-size: Theme.f-xs; horizontal-alignment: center; height: 16px; }
+                Chip { label: "L"; on: c.l; height: 26px; clicked => { Store.chan-toggle(i, false); } }
+                Chip { label: "R"; on: c.r; height: 26px; clicked => { Store.chan-toggle(i, true); } }
             }
         }
     }
@@ -247,9 +281,11 @@ export component AudioPage inherits VerticalLayout {
             alignment: start;
             SectionTitle { text: "INPUTS"; }
             for r in Store.strip-devs : DeviceLine { dev: r; items: Store.input-items; is-input: true; }
+            if Store.chan-edit-kind == 1 : ChanGrid { }
             Rectangle { height: Theme.s3; }
             SectionTitle { text: "OUTPUTS"; }
             for r in Store.bus-devs : DeviceLine { dev: r; items: Store.output-items; is-input: false; }
+            if Store.chan-edit-kind == 2 : ChanGrid { }
             Rectangle { height: Theme.s3; }
             SectionTitle { text: "VIRTUAL CABLES"; }
             Text { text: Store.cables-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }

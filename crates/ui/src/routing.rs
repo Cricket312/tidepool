@@ -529,9 +529,9 @@ fn bus_depths(cfg: &MixerConfig) -> Vec<usize> {
 /// Where buses can play: the Windows default, each playback device, and each
 /// cable channel pair. (name, detail, target)
 fn output_targets(cfg: &MixerConfig, devices: &[DeviceInfo]) -> Vec<(String, String, BusOutput)> {
-    let mut v = vec![("Windows default".to_string(), view::device_name(devices, Flow::Render, None), BusOutput::Device { device_id: None })];
+    let mut v = vec![("Windows default".to_string(), view::device_name(devices, Flow::Render, None), BusOutput::device(None))];
     for d in devices.iter().filter(|d| d.flow == Flow::Render && d.cable.is_none()) {
-        v.push((d.name.clone(), "Playback device".into(), BusOutput::Device { device_id: Some(d.id.clone()) }));
+        v.push((d.name.clone(), "Playback device".into(), BusOutput::device(Some(d.id.clone()))));
     }
     for c in &cfg.virtual_devices.cables {
         for first in (0..c.channels).step_by(2) {
@@ -548,8 +548,8 @@ fn output_targets(cfg: &MixerConfig, devices: &[DeviceInfo]) -> Vec<(String, Str
 /// Stable key of an output box (its index changes as devices come and go).
 fn output_key(o: &BusOutput) -> String {
     match o {
-        BusOutput::Device { device_id: None } => "o:default".into(),
-        BusOutput::Device { device_id: Some(id) } => format!("o:dev:{id}"),
+        BusOutput::Device { device_id: None, .. } => "o:default".into(),
+        BusOutput::Device { device_id: Some(id), .. } => format!("o:dev:{id}"),
         BusOutput::Cable { cable, first_channel } => format!("o:cable:{cable}:{first_channel}"),
         BusOutput::None => "o:none".into(),
     }
@@ -943,7 +943,7 @@ mod tests {
         let n_mic = lay.node(INPUT, mic).unwrap();
         assert!(lay.target_at(n_mic.x + 20.0, n_mic.y + 20.0).is_none());
         // The first output is the Windows default, where A1 plays.
-        assert_eq!(lay.outputs[0], BusOutput::Device { device_id: None });
+        assert_eq!(lay.outputs[0], BusOutput::device(None));
         // A box moved by hand keeps its place, and its cables follow it.
         let placed: HashMap<String, (f32, f32)> = [(format!("b:{a1}"), (900.0, 400.0))].into_iter().collect();
         let (moved, _) = layout(&c, &[], &placed);

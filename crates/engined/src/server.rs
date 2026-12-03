@@ -295,7 +295,7 @@ impl Server {
         // The running stream of the first bus/strip that follows the default.
         let running = match flow {
             Flow::Render => {
-                let idx = self.config.buses.iter().filter(|b| !matches!(b.output, BusOutput::None)).position(|b| b.output == BusOutput::Device { device_id: None });
+                let idx = self.config.buses.iter().filter(|b| !matches!(b.output, BusOutput::None)).position(|b| b.output.is_default_device());
                 idx.and_then(|i| status.outputs.get(i)).map(|s| s.device_id.clone())
             }
             Flow::Capture => {
@@ -829,7 +829,7 @@ impl Server {
         let status = self.engine.status();
         let any_failed = status.inputs.iter().chain(status.outputs.iter()).any(|s| !s.ok);
         let follows_default = |flow: Flow| match flow {
-            Flow::Render => self.config.buses.iter().any(|b| b.output == BusOutput::Device { device_id: None }),
+            Flow::Render => self.config.buses.iter().any(|b| b.output.is_default_device()),
             Flow::Capture => self.config.strips.iter().any(|s| matches!(&s.source, StripSource::Input { device_id: None, .. })),
         };
         let needs = match change {
