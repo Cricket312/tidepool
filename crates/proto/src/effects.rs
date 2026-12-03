@@ -88,6 +88,37 @@ pub enum EffectKind {
     Delay(DelayParams),
     Reverb(ReverbParams),
     PitchShift(PitchParams),
+    /// A VST3 plugin, run in a process of its own (`tidepool-plugin`).
+    Plugin(PluginParams),
+}
+
+/// A VST3 plugin effect: which plugin, and its saved state.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PluginParams {
+    /// The .vst3 file or bundle ("builtin:test-gain": Tidepool's test plugin).
+    pub path: String,
+    /// The effect's class id in that file, 32 hex digits.
+    pub class_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub vendor: String,
+    /// The plugin's own settings, as it saved them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<PluginState>,
+}
+
+/// A plugin's saved settings: its processor's and its controller's, base64.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PluginState {
+    pub component: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub controller: String,
+}
+
+/// A plugin parameter key: "p" and the plugin's parameter id. Values are
+/// normalized (0..=1).
+pub fn plugin_param_key(key: &str) -> Option<u32> {
+    key.strip_prefix('p')?.parse().ok()
 }
 
 /// Effect types, for adding effects and listing them.
@@ -114,10 +145,12 @@ pub enum EffectType {
     Delay,
     Reverb,
     PitchShift,
+    /// Added with `Command::AddPlugin` (not in `ALL`).
+    Plugin,
 }
 
 impl EffectType {
-    /// In the order the "Add effect" menu lists them.
+    /// Tidepool's own effects, in the order the "Add effect" menu lists them.
     pub const ALL: [EffectType; 20] = [
         EffectType::Eq,
         EffectType::GraphicEq,
@@ -163,6 +196,7 @@ impl EffectType {
             EffectType::Delay => "Delay",
             EffectType::Reverb => "Reverb",
             EffectType::PitchShift => "Pitch shift",
+            EffectType::Plugin => "Plugin",
         }
     }
 
@@ -189,6 +223,7 @@ impl EffectType {
             EffectType::Delay => EffectKind::Delay(Default::default()),
             EffectType::Reverb => EffectKind::Reverb(Default::default()),
             EffectType::PitchShift => EffectKind::PitchShift(Default::default()),
+            EffectType::Plugin => EffectKind::Plugin(Default::default()),
         }
     }
 
@@ -496,6 +531,7 @@ impl EffectKind {
             EffectKind::Delay(_) => EffectType::Delay,
             EffectKind::Reverb(_) => EffectType::Reverb,
             EffectKind::PitchShift(_) => EffectType::PitchShift,
+            EffectKind::Plugin(_) => EffectType::Plugin,
         }
     }
 
@@ -555,6 +591,9 @@ impl EffectKind {
             EffectKind::Delay(x) => describe(&delay_fields(), x),
             EffectKind::Reverb(x) => describe(&reverb_fields(), x),
             EffectKind::PitchShift(x) => describe(&pitch_fields(), x),
+            // A plugin's parameters live in the plugin (its state); the
+            // engine reports them while it runs.
+            EffectKind::Plugin(_) => Vec::new(),
         }
     }
 
@@ -626,6 +665,8 @@ impl EffectKind {
             EffectKind::Delay(x) => assign(&delay_fields(), x, key, value),
             EffectKind::Reverb(x) => assign(&reverb_fields(), x, key, value),
             EffectKind::PitchShift(x) => assign(&pitch_fields(), x, key, value),
+            // Passed on to the plugin (it keeps the value in its state).
+            EffectKind::Plugin(_) => plugin_param_key(key).is_some() && value.is_finite(),
         };
         if found {
             Ok(())
@@ -703,6 +744,8 @@ impl EffectKind {
             EffectKind::Delay(d) => format!("{:.0} ms, {:.0} % feedback{}", d.time_ms, d.feedback_pct, if d.ping_pong { ", ping-pong" } else { "" }),
             EffectKind::Reverb(r) => format!("room {:.0} %", r.size_pct),
             EffectKind::PitchShift(p) => format!("{:+.1} semitones", p.semitones),
+            EffectKind::Plugin(p) if p.vendor.is_empty() => "VST3 plugin".into(),
+            EffectKind::Plugin(p) => format!("VST3, {}", p.vendor),
         }
     }
 }

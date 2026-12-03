@@ -35,6 +35,8 @@ component EqGraph inherits Rectangle {
         height: root.height;
         viewbox-width: 1000;
         viewbox-height: 1000;
+        // Stretch to the graph (the default keeps the 1:1 aspect).
+        fit: fill;
         commands: Store.eq-fill;
         fill: Store.eq-on ? Store.insp-color.with-alpha(0.16) : Theme.text-3.with-alpha(0.08);
         stroke-width: 0;
@@ -44,6 +46,8 @@ component EqGraph inherits Rectangle {
         height: root.height;
         viewbox-width: 1000;
         viewbox-height: 1000;
+        // Stretch to the graph (the default keeps the 1:1 aspect).
+        fit: fill;
         commands: Store.eq-curve;
         stroke: Store.eq-on ? Store.insp-color : Theme.text-3;
         stroke-width: 2px;
@@ -90,6 +94,95 @@ component EqGraph inherits Rectangle {
 }
 
 // Small square button with a line icon.
+// Dynamics transfer curve: input level (x, -60..0 dB) to output level
+// (y, -60..0 dB), with the live input level as a dot.
+component TransferGraph inherits Rectangle {
+    background: Theme.track;
+    border-radius: Theme.r-sm;
+    clip: true;
+    for g in [-12, -24, -36, -48] : Rectangle {
+        x: (1 + g / 60) * root.width;
+        width: 1px;
+        background: Theme.border;
+    }
+    for g in [-12, -24, -36, -48] : Rectangle {
+        y: (-g / 60) * root.height;
+        height: 1px;
+        background: Theme.border;
+    }
+    // The unity line (no processing).
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        // Stretch to the graph (the default keeps the 1:1 aspect).
+        fit: fill;
+        commands: "M 0 1000 L 1000 0";
+        stroke: Theme.border-strong;
+        stroke-width: 1px;
+    }
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        // Stretch to the graph (the default keeps the 1:1 aspect).
+        fit: fill;
+        commands: Store.fx-curve;
+        stroke: Store.insp-color;
+        stroke-width: 2px;
+        fill: transparent;
+    }
+    if Store.fx-dot-show : Rectangle {
+        x: Store.fx-dot-x * root.width - 5px;
+        y: Store.fx-dot-y * root.height - 5px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Theme.text;
+    }
+    Text { x: 4px; y: 3px; text: "out"; color: Theme.text-3; font-size: 9px; }
+    Text { x: root.width - self.width - 4px; y: root.height - 14px; text: "in (dB)"; color: Theme.text-3; font-size: 9px; }
+}
+
+// Frequency response of an EQ or filter (20 Hz - 20 kHz, ±18 dB), like the
+// Equalizer tab's graph but read-only.
+component ResponseGraph inherits Rectangle {
+    background: Theme.track;
+    border-radius: Theme.r-sm;
+    clip: true;
+    for f in [50, 100, 200, 500, 1000, 2000, 5000, 10000] : Rectangle {
+        x: log(f / 20, 10) / 3 * root.width;
+        width: 1px;
+        background: (f == 100 || f == 1000 || f == 10000) ? Theme.border-strong : Theme.border;
+    }
+    for l[i] in ["100", "1k", "10k"] : Text {
+        x: log(pow(10, i + 2) / 20, 10) / 3 * root.width + 3px;
+        y: root.height - 14px;
+        text: l;
+        color: Theme.text-3;
+        font-size: 9px;
+    }
+    for g in [12, 6, 0, -6, -12] : Rectangle {
+        y: (0.5 - g / 36) * root.height;
+        height: 1px;
+        background: g == 0 ? Theme.border-strong : Theme.border;
+    }
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        // Stretch to the graph (the default keeps the 1:1 aspect).
+        fit: fill;
+        commands: Store.fx-curve;
+        stroke: Store.insp-color;
+        stroke-width: 2px;
+        fill: transparent;
+    }
+}
+
 component IconButton inherits Rectangle {
     in property <string> icon;
     callback clicked();
@@ -237,13 +330,34 @@ export component InspectorPanel inherits Rectangle {
                     cancel => { Store.fx-save-cancel(); }
                 }
                 if Store.fx-preset-note != "" : Text { text: Store.fx-preset-note; color: Theme.accent; font-size: Theme.f-xs; wrap: word-wrap; }
+                if Store.fx-chain-latency != "" : Text { text: Store.fx-chain-latency; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
                 for r in Store.fx-rows : Rectangle {
                     height: 40px;
                     border-radius: Theme.r-sm;
                     background: r.selected ? Theme.raised : row-ta.has-hover ? Theme.card-hover : Theme.card;
                     border-width: 1px;
                     border-color: r.selected ? Theme.accent : Theme.border;
-                    row-ta := TouchArea { mouse-cursor: pointer; clicked => { Store.fx-select(r.id); } }
+                    // Drag a row up or down to move the effect (rows are 48 px apart).
+                    row-ta := TouchArea {
+                        property <bool> dragging;
+                        mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
+                        clicked => { Store.fx-select(r.id); }
+                        moved => {
+                            if self.pressed && (self.dragging || abs(self.mouse-y - self.pressed-y) > 6px) {
+                                self.dragging = true;
+                                Store.fx-drag(r.id, (self.mouse-y - self.pressed-y) / 48px);
+                            }
+                        }
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.up && self.dragging {
+                                self.dragging = false;
+                                Store.fx-drop(r.id);
+                            }
+                        }
+                    }
+                    // Where a dragged effect would land.
+                    if r.drop-mark == 1 : Rectangle { y: -5px; height: 2px; background: Theme.accent; }
+                    if r.drop-mark == 2 : Rectangle { y: parent.height + 3px; height: 2px; background: Theme.accent; }
                     HorizontalLayout {
                         padding-left: Theme.s2;
                         padding-right: 4px;
@@ -267,12 +381,100 @@ export component InspectorPanel inherits Rectangle {
                     current: -1;
                     selected(i) => { Store.fx-add(i); }
                 }
+                // Adding a VST3 plugin: pick one from the last scan.
+                if Store.plug-picking : Card {
+                    VerticalLayout {
+                        padding: Theme.s3;
+                        spacing: Theme.s2;
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            Text { text: "Add a VST3 plugin"; color: Theme.text; font-size: Theme.f-lg; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
+                            GhostButton { label: Store.plug-scanning ? "Scanning…" : "Scan again"; clicked => { Store.plug-scan(); } }
+                            GhostButton { label: "Cancel"; clicked => { Store.plug-cancel(); } }
+                        }
+                        if Store.plug-note != "" : Text { text: Store.plug-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        for c[i] in Store.plug-choices : Rectangle {
+                            height: 32px;
+                            border-radius: Theme.r-sm;
+                            background: pick-ta.has-hover ? Theme.card-hover : Theme.raised;
+                            pick-ta := TouchArea { mouse-cursor: pointer; clicked => { Store.plug-pick(i); } }
+                            HorizontalLayout {
+                                padding-left: Theme.s2;
+                                padding-right: Theme.s2;
+                                Text { text: c; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; }
+                            }
+                        }
+                    }
+                }
                 if Store.fx-has-sel : Card {
                     VerticalLayout {
                         padding: Theme.s3;
                         spacing: Theme.s3;
                         Text { text: Store.fx-sel-title; color: Theme.text; font-size: Theme.f-lg; font-weight: 650; }
                         if Store.fx-sel-hint != "" : Text { text: Store.fx-sel-hint; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        // A plugin: whether it runs, its own window, restart.
+                        if Store.fx-plugin-show : VerticalLayout {
+                            spacing: Theme.s2;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 9px;
+                                        height: 9px;
+                                        border-radius: 4.5px;
+                                        background: Store.fx-plugin-run == 1 ? Theme.ok : Store.fx-plugin-run == 2 ? Theme.danger : Theme.text-3;
+                                    }
+                                }
+                                Text { text: Store.fx-plugin-status; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                alignment: start;
+                                if Store.fx-plugin-editor : PrimaryButton { label: "Open plugin window"; clicked => { Store.fx-plugin-open(); } }
+                                if Store.fx-plugin-run == 2 : GhostButton { label: "Restart"; clicked => { Store.fx-plugin-restart(); } }
+                            }
+                            if Store.fx-plugin-note != "" : Text { text: Store.fx-plugin-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        // Live readings.
+                        if Store.fx-show-gr || Store.fx-active != 0 || Store.fx-gain-text != "" || Store.fx-level-text != "" : HorizontalLayout {
+                            spacing: Theme.s3;
+                            if Store.fx-active != 0 : HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Store.fx-active == 2 ? Theme.ok : Theme.text-3; }
+                                }
+                                Text { text: Store.fx-active-text; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
+                            }
+                            if Store.fx-show-gr : HorizontalLayout {
+                                spacing: 6px;
+                                horizontal-stretch: 1;
+                                Text { text: "Reduction"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Rectangle {
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: Theme.track;
+                                        clip: true;
+                                        // Reduction grows from the right, like a gain-reduction meter.
+                                        Rectangle {
+                                            x: parent.width * (1 - Store.fx-gr-norm);
+                                            width: parent.width * Store.fx-gr-norm;
+                                            background: Theme.warn;
+                                        }
+                                    }
+                                }
+                                Text { text: Store.fx-gr-text; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; width: 58px; horizontal-alignment: right; }
+                            }
+                            if !Store.fx-show-gr : Rectangle { horizontal-stretch: 1; }
+                            if Store.fx-gain-text != "" : Text { text: Store.fx-gain-text; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; }
+                            if Store.fx-level-text != "" : Text { text: Store.fx-level-text; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; }
+                        }
+                        if Store.fx-graph == 1 : TransferGraph { height: 140px; }
+                        if Store.fx-graph == 2 : ResponseGraph { height: 120px; }
                         HorizontalLayout {
                             spacing: Theme.s2;
                             if Store.fx-effect-presets.length > 0 : Dropdown {
@@ -551,6 +753,15 @@ export component InspectorPanel inherits Rectangle {
                 spacing: Theme.s3;
                 Text { text: "Mono"; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; horizontal-stretch: 1; }
                 Switch { on: Store.bus-mono; toggled => { Store.bus-mono-toggle(); } }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: "Keep inputs in sync"; color: Theme.text; font-size: Theme.f-md; }
+                    Text { text: "Inputs whose effects add less delay (noise suppression, a limiter) wait for the slowest, so they stay lined up here."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                }
+                VerticalLayout { alignment: center; Switch { on: Store.bus-align; toggled => { Store.bus-align-toggle(); } } }
             }
         }
 

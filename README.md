@@ -2,7 +2,7 @@
 
 A lightweight Windows audio mixer and routing engine: a native replacement for Voicemeeter and Equalizer APO, with a Patchd-inspired interface. Rust audio engine, Slint interface, no accounts, telemetry or network access.
 
-> **Status (2026-11-30): working on Phase 6, step 2 of 8 (macro buttons).** Phases 1–4 are done; Phase 5 has 5 of its 7 steps done (polished effect editors and VST3 hosting are still to come); Phase 6 step 1, multitrack recording, is done. A real engine runs today: device capture and playback, a mixer with strips and buses, effect chains with 20 built-in effects (including sidechain compression, ducking and noise suppression), presets, multitrack recording, real meters, per-route latency compensation, per-app processing, submixes and mix-minus, **virtual audio cables** (USB/IP, no custom driver, Secure Boot stays on), a routing matrix and patchbay, and a local API. VST3, network audio, ASIO and surround are **not built yet**. Early, unreleased software: there's no installer yet. See [FEATURES.md](FEATURES.md) for exact status and [ROADMAP.md](ROADMAP.md) for the plan.
+> **Status (2026-12-03): working on Phase 6, step 2 of 8 (macro buttons).** Phases 1–5 are done (Phase 5 finished with VST3 plugin hosting); Phase 6 step 1, multitrack recording, is done. A real engine runs today: device capture and playback, a mixer with strips and buses, effect chains with 20 built-in effects (including sidechain compression, ducking and noise suppression) and **VST3 plugins** (each in its own process, so a crashing plugin can't take the mix down), presets, multitrack recording, real meters, per-route latency compensation, per-app processing, submixes and mix-minus, **virtual audio cables** (USB/IP, no custom driver, Secure Boot stays on), a routing matrix and patchbay, and a local API. Network audio, ASIO and surround are **not built yet**. Early, unreleased software: there's no installer yet. See [FEATURES.md](FEATURES.md) for exact status and [ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Phases
 
@@ -12,7 +12,7 @@ A lightweight Windows audio mixer and routing engine: a native replacement for V
 | 2 | Routing and per-app processing | ✅ Done |
 | 3 | Virtual audio cables (USB/IP) | ✅ Done (app trials continue) |
 | 4 | Routing matrix and visual patchbay | ✅ Done |
-| 5 | Advanced effects and VST3 | 🟡 5 of 7 steps: chains, built-in effects, sidechain and ducking, noise suppression, presets. Still to do: polished editors, VST3 |
+| 5 | Advanced effects and VST3 | ✅ Done: chains, 20 built-in effects, sidechain and ducking, noise suppression, presets, live editors, latency compensation, VST3 hosting |
 | 6 | Voicemeeter feature parity | 🟡 **In progress**, 1 of 8 steps: multitrack recording. Next: macro buttons, channel remapping, WASAPI exclusive, surround, ASIO, VBAN, virtual ASIO |
 | 7 | Customisation and integrations (themes, profiles, MIDI, macro pad) | ⬜ Not started |
 | 8 | Optimisation, installer, release | ⬜ Not started |
@@ -21,6 +21,7 @@ A lightweight Windows audio mixer and routing engine: a native replacement for V
 
 - Input strips fed by any Windows recording device, with per-channel selection (e.g. mono from input 1 of a Scarlett), gain, phase invert, mono, balance, fader, mute, solo.
 - An effect chain on every strip and bus (Inspector → Effects): add, reorder, duplicate, switch off, set wet/dry, or bypass the whole chain to compare. 20 built-in effects: parametric and graphic EQ, filter, noise gate, noise suppression (RNNoise for a microphone, or spectral for steady noise), expander, compressor, ducking, multi-band compressor, limiter, de-esser, auto gain, loudness normaliser, stereo width, phase/alignment, bass enhancer, exciter, delay, reverb and pitch shift. New strips start with gate → EQ → compressor, switched off. A compressor or ducking effect can be keyed by another strip or bus, e.g. music that ducks under the microphone. Effect and chain presets: 25 factory effect presets and 6 factory chains (e.g. "Voice: clean"), your own saved with the mix, imported and exported as files (Settings → Presets).
+- **VST3 plugins** in any chain (Effects → "+ Add effect" → "VST3 plugin…"; the first time, it scans your plugin folders): each runs in its own process, so if one crashes or hangs the mix carries on and it's restarted. Its own window opens from the editor, its parameters are also sliders there, and its settings are saved with the mix.
 - Output buses on any Windows playback device: fader, mute, an effect chain, and a safety limiter (on by default).
 - **Multitrack recording** (Record page): any inputs and outputs, one sample-aligned WAV file per track.
 - Any strip to any number of buses, each route with its own level.
@@ -92,6 +93,9 @@ tidepool-engine --record-from CABLE_ID SECONDS
 | `crates/engine` | Real-time engine: WASAPI streams, loopback taps, clock bridges, mixer, route delays, cable ports, control side |
 | `crates/engined` | `tidepool-engine.exe`: background process, config, local API server, virtual cable manager, default-device guard |
 | `crates/usbip` | USB/IP 1.1.1 server emulating USB Audio Class 1/2 devices (virtual cables); `tidepool-usbip-poc` test tool |
+| `crates/plugipc` | What the engine and the plugin host share: the shared-memory audio channel and the control messages |
+| `crates/plughost` | `tidepool-plugin.exe`: runs one VST3 plugin per process (scanning, processing, its window) |
+| `crates/vst3test` | A small VST3 plugin for tests (gain, latency, a window, switches that crash or hang it) |
 | `crates/ui` | `tidepool.exe`: Slint interface (`ui/*.slint`) |
 | `tools/` | `measure.ps1` (resource measurement), `capture-window.ps1` (screenshot of one window) |
 
@@ -101,4 +105,4 @@ tidepool-engine --record-from CABLE_ID SECONDS
 
 ## Licensing
 
-Tidepool's own code: MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). The interface uses [Slint](https://slint.dev) under its royalty-free licence, which requires attribution (shown on Settings → About). Other dependencies: `windows` (MIT/Apache-2.0), `rtrb` (MIT/Apache-2.0), `serde`/`serde_json` (MIT/Apache-2.0), `realfft`/`rustfft` (MIT/Apache-2.0). `crates/rnnoise` is RNNoise (© Xiph.Org Foundation, Jean-Marc Valin, Mozilla, Mark Borgerding) in the Rust port `nnnoiseless` (© Joe Neeman), under the BSD 3-Clause licence: its notice is in `crates/rnnoise/LICENSE` and on Settings → About, and must ship with any binary release.
+Tidepool's own code: MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). The interface uses [Slint](https://slint.dev) under its royalty-free licence, which requires attribution (shown on Settings → About). Other dependencies: `windows` (MIT/Apache-2.0), `rtrb` (MIT/Apache-2.0), `serde`/`serde_json` (MIT/Apache-2.0), `realfft`/`rustfft` (MIT/Apache-2.0), `vst3` (VST3 bindings, MIT/Apache-2.0). VST is a registered trademark of Steinberg Media Technologies GmbH. `crates/rnnoise` is RNNoise (© Xiph.Org Foundation, Jean-Marc Valin, Mozilla, Mark Borgerding) in the Rust port `nnnoiseless` (© Joe Neeman), under the BSD 3-Clause licence: its notice is in `crates/rnnoise/LICENSE` and on Settings → About, and must ship with any binary release.

@@ -45,6 +45,8 @@ pub struct Ducker {
     gain_db: f32,
     gain_lin: f32,
     max_red_db: f32,
+    /// Loudest key level since the last read (meters).
+    max_key: f32,
 }
 
 impl Ducker {
@@ -63,6 +65,7 @@ impl Ducker {
             gain_db: 0.0,
             gain_lin: 1.0,
             max_red_db: 0.0,
+            max_key: 0.0,
         };
         d.set_params(p);
         d
@@ -95,6 +98,7 @@ impl Ducker {
         for (i, f) in io.chunks_exact_mut(2).enumerate() {
             let k = key.map_or(0.0, |k| k[2 * i].abs().max(k[2 * i + 1].abs()));
             self.env = if k > self.env { k } else { k + self.env_rel * (self.env - k) };
+            self.max_key = self.max_key.max(self.env);
             let target = if self.env > self.threshold {
                 self.hold_left = self.hold;
                 depth
@@ -121,6 +125,13 @@ impl Ducker {
     /// Current cut in dB (negative or zero).
     pub fn gain_db(&self) -> f32 {
         self.gain_db
+    }
+
+    /// Loudest key level since the last call (dBFS), then reset.
+    pub fn take_key_db(&mut self) -> f32 {
+        let v = crate::smooth::lin_to_db(self.max_key);
+        self.max_key = 0.0;
+        v
     }
 
     /// Deepest cut since the last call, for the gain-reduction meter.

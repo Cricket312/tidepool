@@ -237,6 +237,9 @@ pub struct Engine {
     rt_keys: Vec<Owner>,
     /// Strip processing order the audio thread uses.
     rt_strip_order: Vec<u8>,
+    /// Latency compensation per [strip slot][bus slot], frames, added to
+    /// the route's own delay (buses with "keep inputs in sync").
+    rt_comp: Vec<Vec<usize>>,
     /// Delay-line capacity per [strip slot][bus slot], 0 = none yet.
     delay_caps: Vec<Vec<usize>>,
     /// Output delay-line capacity per bus slot, 0 = none yet.
@@ -245,6 +248,21 @@ pub struct Engine {
     swapped: Consumer<Box<MixerSwap>>,
     ports: HashMap<u32, Arc<CablePort>>,
     port_sigs: HashMap<u32, PortSig>,
+}
+
+/// Latency compensation per [strip][bus], frames, for strips whose effects
+/// delay them by `latency` frames: on a bus with `align_inputs`, every
+/// strip routed there is delayed up to the slowest of them. Other routes: 0.
+pub fn compensation(config: &MixerConfig, latency: &[usize]) -> Vec<Vec<usize>> {
+    let mut out = vec![vec![0; config.buses.len()]; config.strips.len()];
+    for (bi, b) in config.buses.iter().enumerate().filter(|(_, b)| b.align_inputs) {
+        let routed: Vec<usize> = config.strips.iter().enumerate().filter(|(_, s)| config.effective_route(s, b).is_some()).map(|(si, _)| si).collect();
+        let slowest = routed.iter().map(|&si| latency.get(si).copied().unwrap_or(0)).max().unwrap_or(0);
+        for si in routed {
+            out[si][bi] = slowest - latency.get(si).copied().unwrap_or(0).min(slowest);
+        }
+    }
+    out
 }
 
 fn margin_frames(sample_rate: u32) -> usize {
@@ -306,6 +324,7 @@ impl Engine {
             rt_chains: HashMap::new(),
             rt_keys: Vec::new(),
             rt_strip_order: Vec::new(),
+            rt_comp: Vec::new(),
             delay_caps: Vec::new(),
             bus_delay_caps: Vec::new(),
             swaps,
@@ -378,6 +397,9 @@ impl Engine {
         let (trash_tx, trash) = RingBuffer::new(256);
         let mixer = Mixer::new(sr, config, inputs, sinks, rx, meters.clone()).with_alloc_queues(alloc_rx, trash_tx);
         self.delay_caps = mixer.delay_capacities();
+        // The new mixer's routes have their own delays only; `align` adds
+        // any compensation again.
+        self.rt_comp = vec![vec![0; config.buses.len()]; config.strips.len()];
         self.bus_delay_caps = mixer.bus_delay_capacities();
         // The new mixer's chains are built from this config.
         self.rt_chains = config
@@ -733,11 +755,45 @@ impl Engine {
         }
     }
 
-    /// Set a route's delay: in place if it already has a delay line, else by
-    /// handing the audio thread a new one (allocated here).
+    /// Keep inputs in sync on buses that ask for it: each route into such a
+    /// bus is delayed by how much less its strip's effects delay than the
+    /// slowest strip routed there (measured on the audio thread, so it
+    /// follows effects being switched on and off). Cheap; called often.
+    pub fn align(&mut self, config: &MixerConfig) {
+        let any = config.buses.iter().any(|b| b.align_inputs) || self.rt_comp.iter().flatten().any(|&c| c > 0);
+        // Only while the mixer's slots are the config's (a rebuild is on its
+        // way otherwise, and starts from no compensation).
+        let same = config.strips.iter().map(|s| s.id).eq(self.strip_slots.iter().copied()) && config.buses.iter().map(|b| b.id).eq(self.bus_slots.iter().copied());
+        if !any || !same || self.rt_comp.len() != config.strips.len() {
+            return;
+        }
+        let lat: Vec<usize> = (0..config.strips.len()).map(|si| self.meters.strip_fx.get(si).map_or(0, |m| m.latency())).collect();
+        let want = compensation(config, &lat);
+        for (si, s) in config.strips.iter().enumerate() {
+            for (bi, b) in config.buses.iter().enumerate() {
+                let w = want[si][bi];
+                if self.rt_comp[si].get(bi).copied() != Some(w) {
+                    if let Some(c) = self.rt_comp[si].get_mut(bi) {
+                        *c = w;
+                    }
+                    let ms = config.effective_route(s, b).map(|r| r.delay_ms).unwrap_or(0.0);
+                    self.route_delay(si as u16, bi as u16, ms);
+                }
+            }
+        }
+    }
+
+    /// Compensation currently added to strip slot `si`'s route to bus `bi`.
+    pub fn route_compensation(&self, si: usize, bi: usize) -> usize {
+        self.rt_comp.get(si).and_then(|r| r.get(bi)).copied().unwrap_or(0)
+    }
+
+    /// Set a route's delay (its own, plus any compensation): in place if it
+    /// already has a delay line, else by handing the audio thread a new one
+    /// (allocated here).
     fn route_delay(&mut self, si: u16, bi: u16, ms: f32) {
         let sr = self.base.sample_rate;
-        let frames = delay_frames(ms, sr);
+        let frames = (delay_frames(ms, sr) + self.route_compensation(si as usize, bi as usize)).min(delay_capacity(sr));
         let cap = self.delay_caps.get(si as usize).and_then(|r| r.get(bi as usize)).copied().unwrap_or(0);
         if cap >= frames && cap > 0 {
             let _ = self.msgs.push(RtMsg::RouteDelay { strip: si, bus: bi, frames: frames as u32 });
@@ -796,6 +852,7 @@ impl Engine {
             | Command::SetEqBand { target, .. }
             | Command::SetEqEnabled { target, .. }
             | Command::AddEffect { target, .. }
+            | Command::AddPlugin { target, .. }
             | Command::RemoveEffect { target, .. }
             | Command::MoveEffect { target, .. }
             | Command::DuplicateEffect { target, .. }
@@ -1420,6 +1477,27 @@ unsafe fn run_app_capture(sh: &Shared, s: &stream::Stream, watch: &crate::win::p
 mod swap_tests {
     use super::*;
     use tidepool_proto::model::Command;
+
+    #[test]
+    fn compensation_aligns_inputs_only_on_buses_that_ask() {
+        let mut c = MixerConfig::default_layout();
+        let (mic, other) = (c.strips[0].id, c.strips[1].id);
+        let (a1, a2) = (c.buses[0].id, c.buses[1].id);
+        for b in [a1, a2] {
+            for s in [mic, other] {
+                c.apply(&Command::SetRoute { strip: s, bus: b, on: true, level_db: None }).unwrap();
+            }
+        }
+        c.apply(&Command::SetBusAlign { bus: a1, on: true }).unwrap();
+        // The microphone's noise suppression delays it 720 frames.
+        let comp = compensation(&c, &[720, 0]);
+        assert_eq!(comp[0][0], 0, "the slowest input isn't delayed");
+        assert_eq!(comp[1][0], 720, "the other input waits for it");
+        assert_eq!((comp[0][1], comp[1][1]), (0, 0), "A2 doesn't keep inputs in sync");
+        // Not routed: no compensation, and it doesn't count as the slowest.
+        c.apply(&Command::SetRoute { strip: mic, bus: a1, on: false, level_db: None }).unwrap();
+        assert_eq!(compensation(&c, &[720, 0])[1][0], 0);
+    }
 
     #[test]
     fn swap_moves_inputs_and_takes_over_the_new_routing() {

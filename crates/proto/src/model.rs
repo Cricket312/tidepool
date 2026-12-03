@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use tidepool_dsp::{eq::default_bands, CompressorParams, EqBand, NoiseGateParams, MAX_EQ_BANDS};
 
-use crate::effects::{Effect, EffectId, EffectKind, EffectType, MAX_EFFECTS};
+use crate::effects::{Effect, EffectId, EffectKind, EffectType, PluginParams, PluginState, MAX_EFFECTS};
 use crate::presets::{self, ChainPreset, EffectPreset, KeyName, PresetEffect, PresetId, PresetLibrary, PresetRef, MAX_PRESETS};
 use crate::recording::{RecordFormat, RecordingConfig, MAX_TRACKS};
 
@@ -551,6 +551,10 @@ pub struct BusConfig {
     pub delay_ms: f32,
     /// Fold the bus to mono before the output.
     pub mono: bool,
+    /// Keep the inputs arriving at this bus in sync: routes from inputs
+    /// whose effects add less delay are delayed to match the slowest.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub align_inputs: bool,
 }
 
 impl Default for BusConfig {
@@ -570,6 +574,7 @@ impl Default for BusConfig {
             mix_minus: None,
             delay_ms: 0.0,
             mono: false,
+            align_inputs: false,
         }
     }
 }
@@ -652,6 +657,8 @@ pub struct MixerConfig {
     pub presets: PresetLibrary,
     /// What the recorder records, where and how.
     pub recording: RecordingConfig,
+    /// Extra folders to look for VST3 plugins in (besides the standard ones).
+    pub plugin_folders: Vec<String>,
     /// Next id handed out to a new strip, bus or cable. Shared counter so
     /// ids are unique across all kinds.
     pub next_id: u32,
@@ -698,6 +705,9 @@ pub enum Command {
     SetEqEnabled { target: Target, on: bool },
     /// Effect chains (strips and buses). `index`: where to insert (end if None).
     AddEffect { target: Target, effect_type: EffectType, index: Option<usize> },
+    /// Add a VST3 plugin (from a scan: `Event::PluginList`). Its state starts
+    /// empty (the plugin's defaults).
+    AddPlugin { target: Target, plugin: PluginParams, index: Option<usize> },
     RemoveEffect { target: Target, effect: EffectId },
     MoveEffect { target: Target, effect: EffectId, to_index: usize },
     /// Insert a copy (same parameters, new id) right after the effect.
@@ -736,6 +746,8 @@ pub enum Command {
     /// Folder for recordings (None: Music\Tidepool Recordings).
     SetRecordFolder { folder: Option<String> },
     SetRecordFormat { format: RecordFormat },
+    /// Extra folders to scan for VST3 plugins (at most 16).
+    SetPluginFolders { folders: Vec<String> },
     AddBus { name: Option<String>, output: Option<BusOutput> },
     RemoveBus { bus: BusId },
     MoveBus { bus: BusId, to_index: usize },
@@ -770,6 +782,8 @@ pub enum Command {
     SetMixMinus { bus: BusId, mix_minus: Option<MixMinus> },
     SetBusDelay { bus: BusId, ms: f32 },
     SetBusMono { bus: BusId, on: bool },
+    /// Keep inputs in sync on this bus (latency compensation).
+    SetBusAlign { bus: BusId, on: bool },
 }
 
 impl Command {
@@ -869,6 +883,7 @@ impl MixerConfig {
             virtual_devices: VirtualDevices::default(),
             presets: PresetLibrary::default(),
             recording: RecordingConfig::default(),
+            plugin_folders: Vec::new(),
             next_id: 1,
         };
         c.apply(&Command::AddBus { name: Some("A1 Main".into()), output: Some(BusOutput::Device { device_id: None }) }).ok();
@@ -911,6 +926,27 @@ impl MixerConfig {
 
     fn effect_mut(&mut self, target: Target, id: EffectId) -> Result<&mut Effect, String> {
         self.chain_mut(target)?.iter_mut().find(|e| e.id == id).ok_or_else(|| format!("no effect {id}"))
+    }
+
+    /// Every effect with its strip or bus.
+    pub fn all_effects(&self) -> impl Iterator<Item = (Target, &Effect)> {
+        let strips = self.strips.iter().flat_map(|s| s.effects.iter().map(move |e| (Target::Strip(s.id), e)));
+        let buses = self.buses.iter().flat_map(|b| b.effects.iter().map(move |e| (Target::Bus(b.id), e)));
+        strips.chain(buses)
+    }
+
+    /// Store the state a plugin effect reported (engine-internal: the
+    /// plugin's own settings, saved with the config). False if there's no
+    /// such plugin effect.
+    pub fn set_plugin_state(&mut self, effect: EffectId, state: PluginState) -> bool {
+        let chains = self.strips.iter_mut().map(|s| &mut s.effects).chain(self.buses.iter_mut().map(|b| &mut b.effects));
+        for chain in chains {
+            if let Some(Effect { kind: EffectKind::Plugin(p), .. }) = chain.iter_mut().find(|e| e.id == effect) {
+                p.state = Some(state);
+                return true;
+            }
+        }
+        false
     }
 
     /// A new effect (enabled, default parameters).
@@ -1276,7 +1312,24 @@ impl MixerConfig {
                 if self.chain(target).ok_or("no such strip or bus")?.len() >= MAX_EFFECTS {
                     return Err(format!("at most {MAX_EFFECTS} effects per chain"));
                 }
+                if effect_type == EffectType::Plugin {
+                    return Err("add a plugin with add_plugin (it needs the plugin's file)".into());
+                }
                 let e = self.new_effect(effect_type);
+                let chain = self.chain_mut(target)?;
+                let at = index.unwrap_or(chain.len()).min(chain.len());
+                chain.insert(at, e);
+            }
+            AddPlugin { target, plugin, index } => {
+                if self.chain(target).ok_or("no such strip or bus")?.len() >= MAX_EFFECTS {
+                    return Err(format!("at most {MAX_EFFECTS} effects per chain"));
+                }
+                if plugin.path.trim().is_empty() || plugin.class_id.len() != 32 || !plugin.class_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err("that isn't a plugin from a scan (path and 32-digit class id needed)".into());
+                }
+                let name = if plugin.name.trim().is_empty() { "Plugin".to_string() } else { plugin.name.trim().chars().take(64).collect() };
+                let kind = EffectKind::Plugin(PluginParams { name, vendor: plugin.vendor.chars().take(64).collect(), ..plugin });
+                let e = Effect::new(self.alloc_id(), kind);
                 let chain = self.chain_mut(target)?;
                 let at = index.unwrap_or(chain.len()).min(chain.len());
                 chain.insert(at, e);
@@ -1451,6 +1504,18 @@ impl MixerConfig {
                 self.recording.folder = folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
             }
             SetRecordFormat { format } => self.recording.format = format,
+            SetPluginFolders { folders } => {
+                let mut clean: Vec<String> = Vec::new();
+                for f in folders.iter().map(|f| f.trim()).filter(|f| !f.is_empty()) {
+                    if !clean.iter().any(|c| c.eq_ignore_ascii_case(f)) {
+                        clean.push(f.to_string());
+                    }
+                }
+                if clean.len() > 16 {
+                    return Err("at most 16 plugin folders".into());
+                }
+                self.plugin_folders = clean;
+            }
             ImportPresets { presets: incoming } => {
                 if incoming.is_empty() {
                     return Err("no presets to import".into());
@@ -1661,6 +1726,7 @@ impl MixerConfig {
             }
             SetBusDelay { bus, ms } => self.bus_mut(bus)?.delay_ms = clamp_finite(ms, 0.0, MAX_BUS_DELAY_MS),
             SetBusMono { bus, on } => self.bus_mut(bus)?.mono = on,
+            SetBusAlign { bus, on } => self.bus_mut(bus)?.align_inputs = on,
         }
         Ok(())
     }

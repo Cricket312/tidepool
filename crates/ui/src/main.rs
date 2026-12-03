@@ -8,7 +8,9 @@
 mod conn;
 mod prefs;
 mod effects;
+mod fx_live;
 mod files;
+mod plugins_ui;
 mod presets_ui;
 mod record_ui;
 mod routing;
@@ -66,8 +68,16 @@ struct App {
     fx_pending_chain: Option<(Target, tidepool_proto::presets::PresetRef, String)>,
     /// Saving a preset: 0 no, 1 the selected effect, 2 the chain.
     fx_saving: i32,
+    /// Per-effect readings from the latest meter frame, by effect id.
+    fx_meters: HashMap<u32, tidepool_proto::ipc::EffectMeter>,
+    /// An effect row being dragged: its id and where it would land.
+    fx_drag: Option<(u32, usize)>,
     fx_note: String,
     presets_note: String,
+    /// VST3 plugins from the engine's last scan.
+    plugin_list: tidepool_proto::ipc::PluginList,
+    /// The "Add a VST3 plugin" picker is open.
+    plug_picking: bool,
     /// The drawn patchbay, for hit-testing.
     pb: routing::Layout,
     prefs: prefs::Prefs,
@@ -130,6 +140,7 @@ impl App {
     /// for status updates, which arrive several times a second.)
     fn config_changed(&mut self) {
         self.refresh_presets();
+        self.refresh_plugins_ui();
         self.refresh_record();
         self.refresh_mixer();
         // The routing page rebuilds only while open (a big mix takes ~20 ms).
@@ -309,6 +320,7 @@ impl App {
                 store.set_bus_delay_norm((b.delay_ms / MAX_BUS_DELAY_MS).sqrt());
                 store.set_bus_delay_text(if b.delay_ms <= 0.0 { "No delay".into() } else { format!("{:.1} ms", b.delay_ms).into() });
                 store.set_bus_mono(b.mono);
+                store.set_bus_align(b.align_inputs);
                 store.set_bus_route_hint(
                     "A bus can feed other buses (a submix, e.g. a Stream bus mixed into your headphones). Tidepool refuses any send that would loop audio back into itself."
                         .into(),
@@ -659,6 +671,9 @@ impl App {
                 }
                 self.devices = devices;
                 self.status = status;
+                if self.demo {
+                    self.status.plugins = plugins_ui::demo_statuses(self.config.as_ref());
+                }
                 self.balls.clear();
                 self.refresh_status();
                 self.config_changed();
@@ -683,6 +698,9 @@ impl App {
             }
             Event::Status { status } => {
                 self.status = status;
+                if self.demo {
+                    self.status.plugins = plugins_ui::demo_statuses(self.config.as_ref());
+                }
                 self.refresh_status();
                 self.refresh_mixer();
                 self.refresh_record();
@@ -692,6 +710,10 @@ impl App {
                 self.refresh_sessions();
             }
             Event::Meters(frame) => {
+                self.fx_meters = frame.effects.iter().map(|m| (m.id, m.clone())).collect();
+                if self.page == 0 && self.ui().is_some_and(|ui| ui.global::<Store>().get_insp_tab() == 3) {
+                    self.refresh_fx_meters();
+                }
                 // Match meters to rows by id: the engine keeps its own slot
                 // order, which differs from display order after a reorder.
                 let (strip_ids, bus_ids): (Vec<u32>, Vec<u32>) = match &self.config {
@@ -719,6 +741,16 @@ impl App {
                     }
                 }
             }
+            Event::PluginList { list } => {
+                self.plugin_list = list;
+                self.refresh_plugins_ui();
+            }
+            Event::Plugins { plugins } => {
+                self.status.plugins = plugins;
+                if self.page == 0 && self.ui().is_some_and(|ui| ui.global::<Store>().get_insp_tab() == 3) {
+                    self.refresh_effects();
+                }
+            }
             Event::Stats(s) => self.show_stats(s),
             // The window has the factory presets built in.
             Event::FactoryPresets { .. } => {}
@@ -744,6 +776,7 @@ impl App {
                 let _ = slint::quit_event_loop();
             }
             Event::Hello { protocol, version, .. } => {
+                self.send(Request::ListPlugins);
                 if protocol != tidepool_proto::ipc::PROTOCOL_VERSION {
                     if let Some(ui) = self.ui() {
                         let store = ui.global::<Store>();
@@ -987,6 +1020,10 @@ fn main() -> Result<(), slint::PlatformError> {
             fx_effect_choices: Vec::new(),
             fx_pending_chain: None,
             fx_saving: 0,
+            fx_meters: HashMap::new(),
+            fx_drag: None,
+            plugin_list: Default::default(),
+            plug_picking: false,
             fx_note: String::new(),
             presets_note: String::new(),
             pb: Default::default(),
@@ -1012,6 +1049,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 a.config = Some(routing::demo_mix(s, b));
             });
         }
+    }
+    // --dev-demo-plugin (with --dev-demo-mix): a running plugin on the first
+    // strip and a scanned plugin list, for screenshots.
+    if std::env::args().any(|a| a == "--dev-demo-plugin") {
+        with_app(|a| a.add_demo_plugin());
     }
     if std::env::args().any(|a| a == "--dev-patchbay") {
         ui.global::<Store>().set_mx_view(1);
@@ -1415,6 +1457,14 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     });
+    store.on_bus_align_toggle(|| {
+        with_app(|a| {
+            if let (Some(Target::Bus(bus)), Some(cfg)) = (a.selected, a.config.as_ref()) {
+                let on = !cfg.bus(bus).is_some_and(|b| b.align_inputs);
+                a.cmd(Command::SetBusAlign { bus, on });
+            }
+        });
+    });
     store.on_bus_mono_toggle(|| {
         with_app(|a| {
             if let (Some(Target::Bus(bus)), Some(cfg)) = (a.selected, a.config.as_ref()) {
@@ -1481,6 +1531,8 @@ fn main() -> Result<(), slint::PlatformError> {
     routing::connect(&store);
     effects::connect(&store);
     presets_ui::connect(&store);
+    plugins_ui::connect(&store);
+    fx_live::connect(&store);
     record_ui::connect(&store);
     store.on_page_changed(|p| {
         with_app(|a| {

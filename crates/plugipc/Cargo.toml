@@ -1,0 +1,14 @@
+[package]
+name = "tidepool-plugipc"
+description = "What Tidepool's engine and its out-of-process VST3 host share: a shared-memory audio channel and the control messages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading"] }

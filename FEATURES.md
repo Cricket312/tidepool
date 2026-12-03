@@ -73,13 +73,16 @@ Status values: Not started · In development · Experimental · Implemented · T
 | Delay | Tested | Up to 2 s, feedback with a high cut, ping-pong; 30 % wet by default |
 | Reverb | Tested | Room size, damping, width, pre-delay; 25 % wet by default |
 | Pitch shift | Tested | ±12 semitones. Adds half the grain size as delay (25 ms by default) |
-| Latency compensation for the limiter, pitch shift and phase delay | Not started | The delay is reported; Phase 5, step 6 |
+| Latency compensation | Tested | A partial Mix on an effect that delays is aligned (no comb filtering); each chain shows the delay it adds; a bus option "Keep inputs in sync" delays faster inputs to match the slowest, following effects switched on and off |
 | Sidechain compression | Tested | A compressor's Key (Inspector → Effects): another strip or bus drives it instead of its own level |
 | Ducking | Tested | Turns its strip down while its key (e.g. the microphone) is active: threshold, amount, attack, hold, release. The gain-reduction meter shows the cut. Muting the key strip stops the ducking; its fader doesn't matter |
 | Noise suppression | Tested | Inspector → Effects → Noise suppression. Voice (RNNoise) for a microphone, at 48 kHz, on the mono mix; Steady noise for hiss, hum and fans (stereo, any rate). Most reduction 0–60 dB. Adds 10–20 ms of delay depending on the engine period (Voice), about 10 ms (Steady) |
 | Effect and chain presets | Tested | Effects tab: load or save a preset for the selected effect or the whole chain (replacing a chain asks first). 25 factory effect presets (EQ, gate, noise suppression, compressor, ducking, limiter, de-esser, reverb, delay, loudness, width) and 6 factory chains. Your own are saved with your mix |
 | Preset import and export | Tested | Settings → Presets: a JSON file with any number of presets; names that clash get " (2)". Sidechain keys travel by strip name |
-| Polished editors, VST3 | Not started | Phase 5, steps 6–7 |
+| Live effect editors | Tested | Gain-reduction meter, detector level, gate and voice lamps, automatic gain; transfer curves with the live level (compressor, expander, gate, limiter); frequency response of every EQ and filter; drag a chain row to reorder |
+| VST3 plugins | Tested (with a test plugin) | Effects tab → "+ Add effect" → "VST3 plugin…" lists the effects found by scanning. Each plugin runs in its own process: if it crashes or stops responding, the mix carries on (that effect passes audio through and is restarted, up to three times a minute). Adds two engine periods plus 64 frames of delay (11 ms at a 5 ms period), which latency compensation knows about. Its settings are saved with your mix |
+| Plugin window and parameters | Tested (with a test plugin) | "Open plugin window" opens the plugin's own interface; its parameters (up to 128) are also sliders in the editor, with the plugin's own value text. Presets and Mix work as for built-in effects |
+| Plugin scanning | Tested | Settings → VST3 plugins: scans `C:\Program Files\Common Files\VST3`, your user VST3 folder and folders you add. Each file is loaded in a separate process with a 20 s limit; files that fail are listed with the reason |
 
 ## Recording
 | Feature | Status | Notes |

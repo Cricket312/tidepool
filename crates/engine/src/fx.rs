@@ -10,6 +10,8 @@
 //!
 //! Disabled effects cost nothing: they are skipped, after a short fade out.
 
+use std::sync::Arc;
+
 use tidepool_dsp::color::{BassEnhancer, BassParams, Exciter, ExciterParams};
 use tidepool_dsp::denoise::{DenoiseParams, Denoiser};
 use tidepool_dsp::duck::{Ducker, DuckerParams};
@@ -20,7 +22,10 @@ use tidepool_dsp::tone::{FilterFx, FilterParams, GraphicEq, GraphicEqParams, Pha
 use tidepool_dsp::{Compressor, CompressorParams, EqBand, GainSmoother, NoiseGate, NoiseGateParams, ParametricEq, MAX_EQ_BANDS};
 use tidepool_proto::effects::{Effect, EffectKind, MAX_EFFECTS};
 
+use crate::delay::DelayLine;
 use crate::keys::{KeyBank, KeyMap};
+use crate::meters::{ChainMeters, FxTelemetry};
+use crate::plugins::PluginLink;
 use crate::rt::Owner;
 use crate::MAX_BLOCK;
 
@@ -50,6 +55,8 @@ pub enum FxParams {
     Delay(DelayParams),
     Reverb(ReverbParams),
     Pitch(PitchParams),
+    /// Plugins take their parameters through their own process.
+    Plugin,
 }
 
 impl FxParams {
@@ -80,6 +87,7 @@ impl FxParams {
             EffectKind::Delay(p) => FxParams::Delay(*p),
             EffectKind::Reverb(p) => FxParams::Reverb(*p),
             EffectKind::PitchShift(p) => FxParams::Pitch(*p),
+            EffectKind::Plugin(_) => FxParams::Plugin,
         }
     }
 }
@@ -106,6 +114,7 @@ pub enum FxDsp {
     Delay(Echo),
     Reverb(Box<Reverb>),
     Pitch(PitchShifter),
+    Plugin(Arc<PluginLink>),
 }
 
 impl FxDsp {
@@ -132,9 +141,18 @@ impl FxDsp {
             FxParams::Delay(p) => FxDsp::Delay(Echo::new(sr, p)),
             FxParams::Reverb(p) => FxDsp::Reverb(Box::new(Reverb::new(sr, p))),
             FxParams::Pitch(p) => FxDsp::Pitch(PitchShifter::new(sr, p)),
+            FxParams::Plugin => FxDsp::Plugin(PluginLink::unattached()),
         };
         d.set(&FxParams::from_kind(k));
         d
+    }
+
+    /// The processor for effect `e` (a plugin gets its effect's link).
+    pub fn for_effect(e: &Effect, sample_rate: u32) -> Self {
+        match &e.kind {
+            EffectKind::Plugin(_) => FxDsp::Plugin(crate::plugins::link(e.id)),
+            k => FxDsp::new(k, sample_rate),
+        }
     }
 
     /// New parameters (ignored if they are for another type).
@@ -202,6 +220,8 @@ impl FxDsp {
             FxDsp::Delay(x) => x.process_stereo(buf),
             FxDsp::Reverb(x) => x.process_stereo(buf),
             FxDsp::Pitch(x) => x.process_stereo(buf),
+            // Run by the chain (it needs the delayed dry signal).
+            FxDsp::Plugin(_) => {}
         }
     }
 
@@ -226,20 +246,56 @@ impl FxDsp {
             FxDsp::Delay(x) => x.reset(),
             FxDsp::Reverb(x) => x.reset(),
             FxDsp::Pitch(x) => x.reset(),
-            FxDsp::Width(_) => {}
+            FxDsp::Width(_) | FxDsp::Plugin(_) => {}
         }
     }
 
-    /// Gain reduction for the strip's meter (dB, at most 0), from effects
-    /// that turn the level down dynamically.
-    fn take_reduction_db(&mut self) -> f32 {
+    /// This block's readings (taken once per block: the peaks reset).
+    /// `reduction_db` also feeds the strip's gain-reduction meter.
+    fn telemetry(&mut self) -> FxTelemetry {
+        let latency = self.latency() as u32;
+        let t = FxTelemetry { latency, ..Default::default() };
         match self {
-            FxDsp::Comp(c) => c.take_max_reduction(),
-            FxDsp::Ducker(d) => d.take_reduction_db(),
-            FxDsp::Multiband(m) => m.take_reduction_db(),
-            FxDsp::Limiter(l) => l.take_reduction_db(),
-            FxDsp::DeEsser(d) => d.take_reduction_db(),
-            _ => 0.0,
+            FxDsp::Comp(c) => FxTelemetry { reduction_db: c.take_max_reduction(), level_db: Some(c.take_level_db()), ..t },
+            FxDsp::Gate(g) => FxTelemetry { reduction_db: g.take_reduction_db(), level_db: Some(g.take_level_db()), active: Some(g.is_open()), ..t },
+            FxDsp::Expander(e) => FxTelemetry { reduction_db: e.take_reduction_db(), level_db: Some(e.take_level_db()), ..t },
+            FxDsp::Ducker(d) => FxTelemetry { reduction_db: d.take_reduction_db(), level_db: Some(d.take_key_db()), ..t },
+            FxDsp::Multiband(m) => FxTelemetry { reduction_db: m.take_reduction_db(), ..t },
+            FxDsp::Limiter(l) => FxTelemetry { reduction_db: l.take_reduction_db(), level_db: Some(l.take_level_db()), ..t },
+            FxDsp::DeEsser(d) => FxTelemetry { reduction_db: d.take_reduction_db(), ..t },
+            FxDsp::Agc(a) => FxTelemetry { gain_db: Some(a.gain_db()), ..t },
+            FxDsp::Loudness(l) => FxTelemetry { gain_db: Some(l.gain_db()), level_db: Some(l.input_lufs()), ..t },
+            FxDsp::Denoise(d) if d.active_mode() == tidepool_dsp::denoise::DenoiseMode::Voice => FxTelemetry { active: Some(d.voice_probability() > 0.5), ..t },
+            FxDsp::Plugin(l) => FxTelemetry { active: Some(l.is_running()), ..t },
+            _ => t,
+        }
+    }
+
+    /// Delay this effect adds right now, frames.
+    fn latency(&self) -> usize {
+        match self {
+            FxDsp::Limiter(x) => x.latency_frames(),
+            FxDsp::Pitch(x) => x.latency_frames(),
+            FxDsp::Phase(x) => x.latency_frames(),
+            FxDsp::Denoise(x) => x.latency_frames(),
+            FxDsp::Plugin(l) => l.latency(),
+            _ => 0,
+        }
+    }
+
+    /// The most delay this kind of effect can add at `sample_rate` (sizes
+    /// its dry-signal delay line); 0 for effects that never delay.
+    fn max_latency(kind: &EffectKind, sample_rate: u32) -> usize {
+        let ms = |ms: f32| (ms * 0.001 * sample_rate as f32).ceil() as usize + 1;
+        match kind {
+            EffectKind::Limiter(_) => ms(tidepool_dsp::dynamics2::MAX_LOOKAHEAD_MS),
+            EffectKind::PitchShift(_) => ms(tidepool_dsp::time_fx::MAX_PITCH_WINDOW_MS / 2.0),
+            EffectKind::Phase(_) => ms(tidepool_dsp::tone::MAX_PHASE_DELAY_MS),
+            // Voice at 48 kHz: one frame plus at most a frame of buffering;
+            // Steady: up to its 1024-sample frame at 96 kHz.
+            EffectKind::Denoise(_) => 2 * 1024,
+            EffectKind::Plugin(_) => crate::plugins::max_latency(sample_rate),
+            _ => 0,
         }
     }
 }
@@ -259,6 +315,9 @@ pub struct FxSlot {
     /// The key's frames for this block; allocated only for effect types
     /// that take a key.
     key_buf: Vec<f32>,
+    /// The unprocessed signal delayed like the effect's output (only for
+    /// effects that can delay), for a partial mix.
+    dry_delay: Option<Box<DelayLine>>,
 }
 
 impl FxSlot {
@@ -312,15 +371,22 @@ impl Chain {
         for e in effects.iter().take(MAX_EFFECTS) {
             let on = if e.enabled { e.mix } else { 0.0 };
             let takes_key = e.kind.effect_type().takes_key();
+            let dsp = if keep.contains(&e.id) { None } else { Some(FxDsp::for_effect(e, sample_rate)) };
+            // The dry delay starts at the effect's own delay (no glide at the start).
+            let start = dsp.as_ref().map_or(0, FxDsp::latency);
             slots.push(FxSlot {
                 id: e.id,
                 enabled: e.enabled,
                 mix: e.mix,
                 params: FxParams::from_kind(&e.kind),
                 wet: GainSmoother::new(on, sample_rate, FADE_MS),
-                dsp: if keep.contains(&e.id) { None } else { Some(FxDsp::new(&e.kind, sample_rate)) },
+                dsp,
                 key: if takes_key { e.key.and_then(|k| keys.owner(k)) } else { None },
                 key_buf: if takes_key { vec![0.0; MAX_BLOCK * 2] } else { Vec::new() },
+                dry_delay: match FxDsp::max_latency(&e.kind, sample_rate) {
+                    0 => None,
+                    max => Some(Box::new(DelayLine::new(max, start, sample_rate))),
+                },
             });
         }
         Chain { slots, bypass, dry: vec![0.0; MAX_BLOCK * 2] }
@@ -345,6 +411,9 @@ impl Chain {
                 let was_active = o.active();
                 s.dsp = o.dsp.take();
                 s.wet = o.wet.clone();
+                // Its dry delay too (it holds the history): the new chain's
+                // unused line goes back with the old chain to be freed.
+                std::mem::swap(&mut s.dry_delay, &mut o.dry_delay);
                 let (enabled, mix, params) = (s.enabled, s.mix, s.params);
                 s.enabled = was_active;
                 s.apply(enabled, mix, &params);
@@ -362,18 +431,30 @@ impl Chain {
 
     /// Run the chain over `buf` (interleaved stereo), with no sidechain keys.
     pub fn process(&mut self, buf: &mut [f32]) -> ChainReport {
-        self.process_keyed(buf, &KeyBank::EMPTY)
+        self.process_keyed(buf, &KeyBank::EMPTY, None)
     }
 
-    /// Run the chain over `buf`; keyed effects read their key from `keys`.
-    pub fn process_keyed(&mut self, buf: &mut [f32], keys: &KeyBank) -> ChainReport {
+    /// Run the chain over `buf`; keyed effects read their key from `keys`,
+    /// and each effect's readings go to `meters` (by position).
+    pub fn process_keyed(&mut self, buf: &mut [f32], keys: &KeyBank, meters: Option<&ChainMeters>) -> ChainReport {
         let mut report = ChainReport::default();
+        if let Some(m) = meters {
+            m.set_len(self.slots.len());
+        }
         if self.bypass {
+            if let Some(m) = meters {
+                for (i, s) in self.slots.iter().enumerate() {
+                    m.clear(i, s.id);
+                }
+            }
             return report;
         }
         let dry = &mut self.dry[..buf.len()];
-        for s in self.slots.iter_mut() {
+        for (i, s) in self.slots.iter_mut().enumerate() {
             if !s.active() {
+                if let Some(m) = meters {
+                    m.clear(i, s.id);
+                }
                 continue;
             }
             let Some(d) = s.dsp.as_mut() else { continue };
@@ -385,12 +466,26 @@ impl Chain {
                 }
                 _ => None,
             };
-            if s.wet.is_settled() && s.wet.current() == 1.0 {
-                d.process(buf, key);
-            } else {
+            let full = s.wet.is_settled() && s.wet.current() == 1.0;
+            // The unprocessed signal for a partial mix. Effects that delay
+            // their output delay it by the same amount (always running, so
+            // it's ready the moment the mix changes): no comb filtering.
+            match s.dry_delay.as_mut() {
+                Some(dl) => {
+                    dl.set_delay(d.latency());
+                    dl.process(buf, dry);
+                }
+                None if !full => dry.copy_from_slice(buf),
+                None => {}
+            }
+            match d {
+                FxDsp::Plugin(l) => {
+                    l.process(buf, dry);
+                }
+                _ => d.process(buf, key),
+            }
+            if !full {
                 // Partly wet, or fading: blend with the unprocessed signal.
-                dry.copy_from_slice(buf);
-                d.process(buf, key);
                 for (w, x) in buf.chunks_exact_mut(2).zip(dry.chunks_exact(2)) {
                     let g = s.wet.next();
                     w[0] = x[0] + (w[0] - x[0]) * g;
@@ -400,9 +495,21 @@ impl Chain {
             if let FxDsp::Gate(g) = d {
                 report.gate_open |= s.enabled && g.is_open();
             }
-            report.reduction_db = report.reduction_db.min(d.take_reduction_db());
+            let t = d.telemetry();
+            report.reduction_db = report.reduction_db.min(t.reduction_db);
+            if let Some(m) = meters {
+                m.publish(i, s.id, &t);
+            }
         }
         report
+    }
+
+    /// Delay the chain adds right now, frames (its active effects').
+    pub fn latency(&self) -> usize {
+        if self.bypass {
+            return 0;
+        }
+        self.slots.iter().filter(|s| s.enabled).filter_map(|s| s.dsp.as_ref()).map(FxDsp::latency).sum()
     }
 }
 
@@ -626,7 +733,7 @@ mod tests {
                 for _ in 0..100 {
                     bank.tap_mut(Owner::Strip(1)).unwrap().write(&vec![key; 960]);
                     let mut b = vec![0.05f32; 960];
-                    c.process_keyed(&mut b, bank);
+                    c.process_keyed(&mut b, bank, None);
                     out = b[958];
                 }
                 out
@@ -644,9 +751,68 @@ mod tests {
             let key = vec![0.3f32; 960];
             for _ in 0..200 {
                 bank.tap_mut(Owner::Strip(1)).unwrap().write(&key);
-                c.process_keyed(&mut b, &bank);
+                c.process_keyed(&mut b, &bank, None);
             }
             eprintln!("{:<22} keyed {:6.3} % of one core", t.label(), start.elapsed().as_secs_f64() / 2.0 * 100.0);
         }
+    }
+
+    /// A delaying effect at 50 % mix: the unprocessed half is delayed just as
+    /// much, so an impulse comes out once (delayed), not twice (a comb).
+    #[test]
+    fn partial_mix_of_a_delaying_effect_is_aligned() {
+        let mut e = Effect::new(1, EffectType::Limiter.default_kind()); // 1.5 ms lookahead
+        e.mix = 0.5;
+        let mut c = Chain::new(&[e], false, 48_000, &[]);
+        let mut buf = vec![0.0f32; 2 * 960];
+        buf[0] = 0.25;
+        buf[1] = 0.25;
+        c.process(&mut buf);
+        let lat = 72; // 1.5 ms at 48 kHz
+        assert_eq!(c.latency(), lat);
+        assert!(buf[0].abs() < 1e-6, "nothing at the original time: {}", buf[0]);
+        assert!((buf[2 * lat] - 0.25).abs() < 1e-4, "one whole impulse, delayed: {}", buf[2 * lat]);
+        assert!(buf.iter().enumerate().all(|(i, x)| i / 2 == lat || x.abs() < 1e-6));
+    }
+
+    #[test]
+    fn effects_report_their_readings() {
+        use crate::meters::ChainMeters;
+        let gate = Effect { enabled: true, ..fx(1, EffectType::Gate, true) };
+        let comp = fx(2, EffectType::Compressor, true);
+        let off = fx(3, EffectType::Limiter, false);
+        let mut c = Chain::new(&[gate, comp, off], false, 48_000, &[]);
+        let m = ChainMeters::default();
+        let mut buf: Vec<f32> = (0..960).flat_map(|i| { let v = (i as f32 * 0.05).sin() * 0.5; [v, v] }).collect();
+        c.process_keyed(&mut buf, &KeyBank::EMPTY, Some(&m));
+        let mut out = Vec::new();
+        m.take(&mut out);
+        assert_eq!(out.iter().map(|e| e.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(out[0].active, Some(true), "a -6 dBFS sine opens the gate");
+        let comp = &out[1];
+        assert!(comp.gr_db < -1.0, "compressing: {}", comp.gr_db);
+        assert!((comp.level_db.unwrap() + 6.0).abs() < 0.5, "detector at the sine's -6 dB peak: {:?}", comp.level_db);
+        assert_eq!((out[2].gr_db, out[2].level_db, out[2].latency), (0.0, None, 0), "the switched-off limiter shows nothing");
+        assert_eq!(c.latency(), 0, "a switched-off limiter adds no delay");
+    }
+
+    /// A plugin effect whose host isn't running passes its input through,
+    /// delayed like the plugin's output would be (no jump when it starts).
+    #[test]
+    fn a_plugin_that_isnt_running_passes_audio_through_with_its_delay() {
+        let e = Effect::new(990_101, EffectKind::Plugin(Default::default()));
+        let link = crate::plugins::link(990_101);
+        link.set_latency(100);
+        let mut c = Chain::new(&[e], false, 48_000, &[]);
+        assert_eq!(c.latency(), 100);
+        let mut buf = vec![0.0f32; 2 * 256];
+        buf[0] = 0.5;
+        buf[1] = -0.5;
+        c.process(&mut buf);
+        assert_eq!((buf[200], buf[201]), (0.5, -0.5));
+        assert!(buf.iter().enumerate().all(|(i, x)| i / 2 == 100 || *x == 0.0));
+        // A rebuilt chain gets the same link.
+        let FxDsp::Plugin(l) = c.slots[0].dsp.as_ref().unwrap() else { panic!() };
+        assert!(Arc::ptr_eq(l, &link));
     }
 }

@@ -640,7 +640,7 @@ impl Mixer {
                     f[1] = m;
                 }
             }
-            let fx = s.chain.process_keyed(scratch, keys);
+            let fx = s.chain.process_keyed(scratch, keys, meters.strip_fx.get(si));
             s.meter.process(scratch);
             meters.strips[si].publish(&s.meter.take(), fx.reduction_db, fx.gate_open);
             // As a sidechain key: after its effects and mute, before the
@@ -729,7 +729,7 @@ impl Mixer {
             let target = if b.mute { 0.0 } else { fader_lin(b.fader_db) };
             b.fader.set_target(target);
             b.fader.apply_stereo(buf);
-            b.chain.process_keyed(buf, keys);
+            b.chain.process_keyed(buf, keys, meters.bus_fx.get(bi));
             let has_sends = b.sends.iter().any(|g| !(g.is_settled() && g.current() == 0.0));
             if has_sends {
                 tmp.copy_from_slice(buf);
@@ -1290,6 +1290,9 @@ mod capacity_tests {
     }
 
     #[test]
+    // A real-time benchmark: only meaningful in an optimised build
+    // (`cargo test --release`); debug builds are several times slower.
+    #[cfg_attr(debug_assertions, ignore)]
     fn full_size_mixer_runs_in_real_time() {
         assert_eq!(CFG_MAX_BUSES, MAX_BUSES, "config and engine agree on the bus limit");
         let typical = load(&mut big(32, 16));

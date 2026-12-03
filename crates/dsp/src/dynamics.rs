@@ -42,11 +42,13 @@ pub struct Compressor {
     gr_db: f32,
     /// Deepest gain reduction seen since the last `take_max_reduction`.
     max_gr_db: f32,
+    /// Loudest detector level (linear peak) since the last `take_level_db`.
+    max_level: f32,
 }
 
 impl Compressor {
     pub fn new(sample_rate: u32, p: CompressorParams) -> Self {
-        let mut c = Self { p, sample_rate: sample_rate as f32, att: 0.0, rel: 0.0, gr_db: 0.0, max_gr_db: 0.0 };
+        let mut c = Self { p, sample_rate: sample_rate as f32, att: 0.0, rel: 0.0, gr_db: 0.0, max_gr_db: 0.0, max_level: 0.0 };
         c.set_params(p);
         c
     }
@@ -100,6 +102,9 @@ impl Compressor {
                 Some(k) => k[2 * i].abs().max(k[2 * i + 1].abs()),
                 None => frame[0].abs().max(frame[1].abs()),
             };
+            if peak > self.max_level {
+                self.max_level = peak;
+            }
             let target = self.gain_computer(lin_to_db(peak));
             // Attack when reduction deepens, release when it recovers.
             let k = if target < self.gr_db { self.att } else { self.rel };
@@ -116,6 +121,13 @@ impl Compressor {
     /// Current gain reduction in dB (negative or zero).
     pub fn gain_reduction_db(&self) -> f32 {
         self.gr_db
+    }
+
+    /// Loudest detector level since the last call (dBFS), then reset.
+    pub fn take_level_db(&mut self) -> f32 {
+        let v = lin_to_db(self.max_level);
+        self.max_level = 0.0;
+        v
     }
 
     /// Deepest reduction since the last call, then reset. For meters.
@@ -164,6 +176,9 @@ pub struct NoiseGate {
     /// Current gain, linear 0..1.
     gain: f32,
     floor: f32,
+    /// Loudest detector level and lowest gain since the last read (meters).
+    max_level: f32,
+    min_gain: f32,
     /// Smoothed detector so single quiet samples inside a waveform don't close it.
     env: f32,
     env_rel: f32,
@@ -183,6 +198,8 @@ impl NoiseGate {
             floor: 0.0,
             env: 0.0,
             env_rel: time_coeff(10.0, sample_rate as f32),
+            max_level: 0.0,
+            min_gain: 1.0,
         };
         g.set_params(p);
         g.gain = g.floor;
@@ -218,6 +235,20 @@ impl NoiseGate {
         lin_to_db(self.gain)
     }
 
+    /// Loudest detector level since the last call (dBFS), then reset.
+    pub fn take_level_db(&mut self) -> f32 {
+        let v = lin_to_db(self.max_level);
+        self.max_level = 0.0;
+        v
+    }
+
+    /// Deepest attenuation since the last call (dB, at most 0), then reset.
+    pub fn take_reduction_db(&mut self) -> f32 {
+        let v = lin_to_db(self.min_gain).max(-120.0);
+        self.min_gain = self.gain;
+        v
+    }
+
     pub fn process_stereo(&mut self, buf: &mut [f32]) {
         let open_lin = db_to_lin(self.p.threshold_db);
         let close_lin = db_to_lin(self.p.threshold_db - self.p.hysteresis_db);
@@ -238,6 +269,8 @@ impl NoiseGate {
 
             let (target, k) = if self.open { (1.0, self.att) } else { (self.floor, self.rel) };
             self.gain = target + k * (self.gain - target);
+            self.max_level = self.max_level.max(self.env);
+            self.min_gain = self.min_gain.min(self.gain);
             frame[0] *= self.gain;
             frame[1] *= self.gain;
         }

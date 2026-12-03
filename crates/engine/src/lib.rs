@@ -20,6 +20,7 @@ pub mod keys;
 pub mod recorder;
 pub mod meters;
 pub mod mixer;
+pub mod plugins;
 pub mod rt;
 
 

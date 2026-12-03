@@ -14,6 +14,11 @@ impl ConfigStore {
         Self { path: dir.join("config.json"), backup: dir.join("config.json.bak") }
     }
 
+    /// The data folder.
+    pub fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
     /// Load the config, falling back to the backup, then to defaults.
     pub fn load(&self) -> (MixerConfig, String) {
         for (p, label) in [(&self.path, "config"), (&self.backup, "backup config")] {

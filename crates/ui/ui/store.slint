@@ -199,6 +199,7 @@ export struct FxRow {
     summary: string,
     on: bool,
     selected: bool,
+    drop-mark: int,    // dragging: 1 lands above this row, 2 below it
 }
 
 // A strip or bus on the Record page.
@@ -369,6 +370,7 @@ export global Store {
     in property <float> bus-delay-norm;
     in property <string> bus-delay-text;
     in property <bool> bus-mono;
+    in property <bool> bus-align;
     in property <string> bus-route-hint;
     callback bus-send-toggle(int);
     callback bus-send-level(int, float);
@@ -376,6 +378,7 @@ export global Store {
     callback mm-strip-toggle(int);
     callback bus-delay(float);
     callback bus-mono-toggle();
+    callback bus-align-toggle();
 
     // Effects tab (the selected strip's or bus's chain).
     in property <[FxRow]> fx-rows;
@@ -392,6 +395,46 @@ export global Store {
     in property <int> fx-key-index;
     in property <string> fx-key-note;
     callback fx-key(int);                      // index into fx-key-choices
+    // Selected effect: live readings and its graph.
+    in property <bool> fx-show-gr;
+    in property <float> fx-gr-norm;            // 0 none .. 1 = 30 dB of reduction
+    in property <string> fx-gr-text;
+    in property <string> fx-level-text;        // "-18 dB in" / "-20.4 LUFS"
+    in property <int> fx-active;               // 0 none, 1 off, 2 on
+    in property <string> fx-active-text;       // "Open" / "Closed", "Voice" / "No voice"
+    in property <string> fx-gain-text;         // auto gain: "+4.2 dB"
+    in property <int> fx-graph;                // 0 none, 1 transfer curve, 2 frequency response
+    in property <string> fx-curve;             // path, 0..1000 viewbox
+    in property <bool> fx-dot-show;
+    in property <float> fx-dot-x;              // 0..1
+    in property <float> fx-dot-y;
+    in property <string> fx-chain-latency;     // "Adds 15.0 ms of delay" / ""
+    // VST3 plugin effects: the selected one's state and buttons.
+    in property <bool> fx-plugin-show;
+    in property <int> fx-plugin-run;           // 0 starting, 1 running, 2 stopped
+    in property <string> fx-plugin-status;
+    in property <bool> fx-plugin-editor;       // it has a window of its own (and runs)
+    in property <string> fx-plugin-note;
+    callback fx-plugin-open();
+    callback fx-plugin-restart();
+    // Adding a plugin: the list from the last scan.
+    in property <bool> plug-picking;
+    in property <[string]> plug-choices;
+    in property <string> plug-note;
+    in property <bool> plug-scanning;
+    callback plug-pick(int);
+    callback plug-scan();
+    callback plug-cancel();
+    // Settings: plugin folders and the scan.
+    in property <string> plug-summary;
+    in property <string> plug-folders-text;    // the standard folders
+    in property <[PresetRow]> plug-extra-folders; // id = index, name = path
+    in property <[PresetRow]> plug-problems;   // name = file, what = why
+    callback plug-folder-add();
+    callback plug-folder-remove(int);
+    in property <bool> fx-dragging;
+    callback fx-drag(int, float);              // effect id, rows moved (fractional)
+    callback fx-drop(int);                     // effect id
     // Presets (Effects tab, Settings → Presets).
     in property <[string]> fx-chain-presets;   // "Load a chain preset" menu
     in property <string> fx-chain-confirm;     // non-empty: "Replace the chain with ...?"

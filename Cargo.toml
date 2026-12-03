@@ -2,12 +2,15 @@
 resolver = "2"
 members = [
     "crates/dsp",
+    "crates/plugipc",
+    "crates/plughost",
     "crates/proto",
     "crates/rnnoise",
     "crates/engine",
     "crates/engined",
     "crates/ui",
     "crates/usbip",
+    "crates/vst3test",
 ]
 
 [workspace.package]

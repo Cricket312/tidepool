@@ -1,0 +1,18 @@
+[package]
+name = "tidepool-vst3-test"
+description = "A tiny VST3 plugin for testing Tidepool's plugin host: gain, latency, state, and switches that crash or hang it on purpose"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# A real .vst3 (DLL) for loading tests, and a library the plugin host links
+# in as "builtin:test-gain" so its tests don't depend on a DLL being built.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vst3 = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

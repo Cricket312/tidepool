@@ -32,6 +32,10 @@ The engine serves every client (the Tidepool window, the macro pad companion, Aq
 | `start_recording` | | `status` broadcast with `recording` (or `error`: no tracks chosen, already recording, folder not writable) |
 | `stop_recording` | | `status` broadcast; the files are finished |
 | `list_factory_presets` | | `factory_presets`: `effects` (`key`, `name` and the effect's settings) and `chains` (`key`, `name`, `about`, `effects`) |
+| `list_plugins` | | `plugin_list` (the last scan) |
+| `scan_plugins` | | `plugin_list` broadcast with `scanning: true` now, and the result when done (a few seconds per plugin file at most) |
+| `open_plugin_editor` | `effect` (a plugin effect's id) | the plugin's own window opens (or comes forward); `plugins` broadcast with `editor_open`, or `error` |
+| `restart_plugin` | `effect` | `plugins` broadcast (starting); for a plugin that stopped |
 | `restart_audio` | | `state` after the streams reopen |
 | `shutdown` | | engine exits (saves config first) |
 
@@ -50,6 +54,11 @@ Effect chains (strip or bus; `target` as for EQ): every strip and bus has `effec
 - `set_chain_bypass {target, on}`;
 - `set_effect_key {target, effect, key}`: the sidechain key of a compressor or ducker, `{"kind":"strip"|"bus","id":N}`, or `null` for none. Refused for other types, for the effect's own strip or bus, and for one that doesn't exist. Removing a strip or bus clears the keys that used it.
 
+VST3 plugins: a plugin effect is `{"id":30,"enabled":true,"type":"plugin","path":"C:\\...\\Comp.vst3","class_id":"<32 hex digits>","name":"Comp","vendor":"Acme","state":{"component":"<base64>","controller":"<base64>"}}`. The state is the plugin's own settings: the engine fetches and saves it a second after the plugin's parameters change.
+- `add_plugin {target, plugin: {path, class_id, name, vendor}, index?}`: an entry from `plugin_list`. It starts with the plugin's defaults;
+- `set_effect_param {target, effect, param: "p<id>", value}`: a plugin parameter by the plugin's parameter id, normalized 0–1 (ids and current values are in `status.plugins[].params`);
+- `set_plugin_folders {folders}`: extra folders to scan (at most 16), besides `C:\Program Files\Common Files\VST3` and the user's `AppData\Local\Programs\Common\VST3`.
+
 Presets: the user's own are in the config as `presets: {"effects": [...], "chains": [...]}`. An effect preset is `{"id":40,"name":"Squash","type":"compressor","ratio":6.0,...}`, the same as an effect but without its key slot. A chain preset is `{"id":41,"name":"Voice","effects":[...]}`. A sidechain key is kept by name, `"key":{"strip":"Microphone"}`. Factory presets are built in: `list_factory_presets` gives their keys. A preset is named as `{"factory":"voice-clean"}` or `{"user":41}`.
 - `save_effect_preset {target, effect, name}`, `save_chain_preset {target, name}`: an existing preset with the same name (and, for effects, the same type) is updated;
 - `load_effect_preset {target, effect, preset}`: settings and mix from a preset of the same type; the effect stays on or off. A key named in the preset is connected if that strip or bus exists;
@@ -66,6 +75,8 @@ The EQ commands above (`set_eq`, `set_eq_band`, `set_eq_enabled`) edit the chain
 Buses (at most 64): `add_bus {name?, output?}`, `remove_bus`, `move_bus {bus, to_index}` (the first bus with a device is the engine clock, so moving buses reopens streams), `set_bus_name`, `set_bus_color`, `set_bus_output {bus, output}`, `set_bus_fader {bus, db}`, `set_bus_mute`, `set_bus_limiter {bus, on}`.
 
 Engine: `set_engine {settings: {sample_rate, low_latency, output_latency: "standard"|"low"}}`.
+
+Latency compensation per bus: `set_bus_align {bus, on}` ("keep inputs in sync": routes from inputs whose effects delay less wait for the slowest). Meter frames include per-effect readings: `effects: [{id, gr_db, level_db?, active?, gain_db?, latency}]` (`latency` in frames).
 
 Routing: `set_route_delay {strip, bus, ms}` (0–500, latency compensation; the route must exist; applied live without reopening streams), `set_route_options {strip, bus, pre_fader?, channels?: "stereo"|"mono"|"left"|"right"|"swap"}`, `set_bus_send {from, to, on, level_db?}` (submix), `set_mix_minus {bus, mix_minus: {exclude:[strip ids]} | null}`, `set_bus_delay {bus, ms}` (0–500), `set_bus_mono {bus, on}`. Routing changes that would create a feedback loop (a circle of bus sends, or a cable heard by a strip whose audio reaches a bus playing into that same cable) are refused with an `error` explaining the loop; nothing changes.
 
@@ -95,6 +106,8 @@ Outputs: `{"type":"none"}`, `{"type":"device","device_id":null}`, `{"type":"cabl
 Status additions:
 - `status.cables: [{id, name, attached, playback_endpoint, recording_endpoint, error, packets:[out,in], late_ms_max}]`;
 - `status.cables_unavailable` (e.g. usbip-win2 not installed);
+- `status.plugins: [{effect, run: "starting"|"running"|"stopped", message?, plugin_latency, latency, has_editor, editor_open, params: [{id, title, units?, steps, default, value, text?}], late_blocks, restarts}]`: plugin effects while they run (`latency` is the whole delay the effect adds, in frames). Changes come as `plugins {plugins}` events (at most ten a second);
+- `plugin_list {list: {plugins: [{path, class_id, name, vendor, category, version}], problems: [{path, error}], folders, scanning, scanned_at}}`: the result of `list_plugins` / `scan_plugins`;
 - per stream (`inputs[]`, `outputs[]`): `underruns`, `overruns` and `bridge_ms`, the stream's current clock-bridge cushion. It grows by 2 ms per underrun and shrinks by 1 ms per clean minute.
 
 Devices that belong to a cable carry `"cable": <id>`.

@@ -500,6 +500,37 @@ export component SettingsPage inherits VerticalLayout {
                 VerticalLayout {
                     padding: Theme.s3;
                     spacing: Theme.s2;
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "VST3 plugins"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                        GhostButton { label: "Add folder…"; clicked => { Store.plug-folder-add(); } }
+                        GhostButton { label: Store.plug-scanning ? "Scanning…" : "Scan for plugins"; clicked => { Store.plug-scan(); } }
+                    }
+                    Text { text: Store.plug-summary; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
+                    Text { text: Store.plug-folders-text; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                    for f in Store.plug-extra-folders : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.r-sm;
+                        background: Theme.card-hover;
+                        HorizontalLayout {
+                            padding-left: Theme.s2;
+                            padding-right: Theme.s1;
+                            spacing: Theme.s2;
+                            Text { text: f.name; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            GhostButton { label: "Remove"; min-width: 60px; height: 26px; clicked => { Store.plug-folder-remove(f.id); } }
+                        }
+                    }
+                    for p in Store.plug-problems : HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: p.name; color: Theme.text-2; font-size: Theme.f-xs; overflow: elide; width: 40%; }
+                        Text { text: p.what; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; horizontal-stretch: 1; }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
                     Text { text: "About"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
                     Text { text: "Tidepool 0.1. Runs entirely locally: no accounts, telemetry or network access."; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
                     AboutSlint { height: 120px; }
@@ -509,6 +540,7 @@ export component SettingsPage inherits VerticalLayout {
                         font-size: Theme.f-xs;
                         wrap: word-wrap;
                     }
+                    Text { text: "VST is a registered trademark of Steinberg Media Technologies GmbH."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
                 }
             }
         }

@@ -37,12 +37,15 @@ pub struct Expander {
     env: f32,
     env_rel: f32,
     gain_db: f32,
+    /// Loudest detector level and deepest gain since the last read (meters).
+    max_level: f32,
+    min_gain_db: f32,
 }
 
 impl Expander {
     pub fn new(sample_rate: u32, p: ExpanderParams) -> Self {
         let sr = sample_rate as f32;
-        let mut e = Self { p, sr, att: 0.0, rel: 0.0, env: 0.0, env_rel: time_coeff(20.0, sr), gain_db: 0.0 };
+        let mut e = Self { p, sr, att: 0.0, rel: 0.0, env: 0.0, env_rel: time_coeff(20.0, sr), gain_db: 0.0, max_level: 0.0, min_gain_db: 0.0 };
         e.set_params(p);
         e
     }
@@ -71,10 +74,26 @@ impl Expander {
             // Opening (gain rising) is the attack; closing is the release.
             let k = if target > self.gain_db { self.att } else { self.rel };
             self.gain_db = target + k * (self.gain_db - target);
+            self.max_level = self.max_level.max(self.env);
+            self.min_gain_db = self.min_gain_db.min(self.gain_db);
             let g = db_to_lin(self.gain_db);
             f[0] *= g;
             f[1] *= g;
         }
+    }
+
+    /// Loudest detector level since the last call (dBFS), then reset.
+    pub fn take_level_db(&mut self) -> f32 {
+        let v = lin_to_db(self.max_level);
+        self.max_level = 0.0;
+        v
+    }
+
+    /// Deepest attenuation since the last call (dB, at most 0), then reset.
+    pub fn take_reduction_db(&mut self) -> f32 {
+        let v = self.min_gain_db;
+        self.min_gain_db = self.gain_db;
+        v
     }
 
     pub fn reset(&mut self) {
@@ -128,6 +147,8 @@ pub struct LookaheadLimiter {
     avg: Vec<f32>,
     avg_sum: f64,
     min_gain: f32,
+    /// Loudest input peak since the last read (meters).
+    max_level: f32,
 }
 
 impl LookaheadLimiter {
@@ -150,6 +171,7 @@ impl LookaheadLimiter {
             avg: vec![1.0; cap],
             avg_sum: 0.0,
             min_gain: 1.0,
+            max_level: 0.0,
         };
         l.set_params(p);
         l
@@ -182,6 +204,7 @@ impl LookaheadLimiter {
         let w = (l + 1) as f64;
         for f in buf.chunks_exact_mut(2) {
             let peak = f[0].abs().max(f[1].abs());
+            self.max_level = self.max_level.max(peak);
             let need = if peak > self.ceiling { self.ceiling / peak } else { 1.0 };
             // Sliding minimum over the last l + 1 needs.
             while self.q_len > 0 && self.q[(self.q_head + self.q_len - 1) % cap].1 >= need {
@@ -217,6 +240,13 @@ impl LookaheadLimiter {
     pub fn take_reduction_db(&mut self) -> f32 {
         let v = lin_to_db(self.min_gain);
         self.min_gain = 1.0;
+        v
+    }
+
+    /// Loudest input since the last call (dBFS), then reset.
+    pub fn take_level_db(&mut self) -> f32 {
+        let v = lin_to_db(self.max_level);
+        self.max_level = 0.0;
         v
     }
 }

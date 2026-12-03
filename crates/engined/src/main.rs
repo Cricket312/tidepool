@@ -30,6 +30,7 @@ mod defaults;
 mod ipc;
 mod log;
 mod measure;
+mod plugins;
 mod procstats;
 mod server;
 mod tray;

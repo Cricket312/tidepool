@@ -17,6 +17,7 @@ use tidepool_proto::model::{BusOutput, Command, MixerConfig, Permission, StripSo
 
 use crate::cables::{CableEvent, CableManager};
 use crate::defaults::{DefaultsGuard, Outcome};
+use crate::plugins::{HubEvent, PluginHub, PluginMsg};
 use crate::tray::{Tray, TrayAction};
 use crate::{autostart, config::ConfigStore, info, procstats, warn};
 
@@ -30,6 +31,7 @@ pub enum Ctl {
     Device(DeviceChange),
     Tray(TrayAction),
     Cable(CableEvent),
+    Plugin(PluginMsg),
 }
 
 struct Client {
@@ -60,6 +62,20 @@ fn merge_frame(acc: &mut Option<MeterFrame>, f: &MeterFrame) {
             }
             for (x, y) in a.buses.iter_mut().zip(&f.buses) {
                 merge_meter(x, y);
+            }
+            // Effects: deepest reduction and loudest level over both frames,
+            // the latest state.
+            for y in &f.effects {
+                match a.effects.iter_mut().find(|x| x.id == y.id) {
+                    Some(x) => {
+                        let level = match (x.level_db, y.level_db) {
+                            (Some(p), Some(q)) => Some(p.max(q)),
+                            (p, q) => p.or(q),
+                        };
+                        *x = tidepool_proto::ipc::EffectMeter { gr_db: x.gr_db.min(y.gr_db), level_db: level, ..y.clone() };
+                    }
+                    None => a.effects.push(y.clone()),
+                }
             }
         }
         _ => *acc = Some(f.clone()),
@@ -100,6 +116,13 @@ pub struct Server {
     recording: Option<Recording>,
     last_rec_status: Instant,
     rec_reported_active: bool,
+    /// When latency compensation was last brought up to date.
+    last_align: Instant,
+    /// VST3 plugin effects (their processes) and the plugin list.
+    plugins: PluginHub,
+    /// The main output's period, frames (sizes plugins' hand-over buffer).
+    period: u32,
+    last_plugin_status: Instant,
 }
 
 impl Server {
@@ -135,11 +158,12 @@ impl Server {
         cables.sync(&config.virtual_devices);
         let engine = Engine::start(&config, ev_tx.clone(), &cables.ports(), &DefaultOverride::default());
         info!("audio started at {} Hz", config.engine.sample_rate);
+        let plugins = PluginHub::new(store.dir(), ctl_tx.clone());
         let tray = Tray::start(ctl_tx);
         if tray.is_none() {
             warn!("tray icon unavailable");
         }
-        let s = Self {
+        let mut s = Self {
             devices: devices::list(&en).unwrap_or_default(),
             config,
             store,
@@ -166,7 +190,12 @@ impl Server {
             recording: None,
             last_rec_status: Instant::now(),
             rec_reported_active: false,
+            last_align: Instant::now(),
+            plugins,
+            period: 0,
+            last_plugin_status: Instant::now(),
         };
+        s.sync_plugins();
         s.update_tray();
         s
     }
@@ -187,6 +216,7 @@ impl Server {
         st.cables_unavailable = self.cables.unavailable();
         st.recording = self.recording.as_ref().map(|r| r.status());
         st.record_folder = self.recordings_base().map(|p| p.display().to_string()).unwrap_or_default();
+        st.plugins = self.plugins.statuses();
         st
     }
 
@@ -355,6 +385,41 @@ impl Server {
         }
     }
 
+    /// Plugin processes in line with the config, the sample rate and the
+    /// main output's period.
+    fn sync_plugins(&mut self) {
+        let status = self.engine.status();
+        self.period = status.outputs.iter().find(|o| o.clock_master).map(|o| o.period_frames).unwrap_or(0);
+        self.plugins.sync(&self.config, self.engine.sample_rate(), self.period);
+    }
+
+    fn broadcast_plugins(&mut self) {
+        self.last_plugin_status = Instant::now();
+        let ev = Event::Plugins { plugins: self.plugins.statuses() };
+        self.broadcast(&ev);
+    }
+
+    fn on_plugin(&mut self, msg: PluginMsg) {
+        match msg {
+            PluginMsg::Reply { effect, gen, msg } => match self.plugins.on_reply(effect, gen, msg) {
+                Some(HubEvent::State(id, state)) => {
+                    // The plugin's own settings: saved with the config (no
+                    // command; clients don't need it).
+                    if self.config.set_plugin_state(id, state) {
+                        self.dirty_since = Some(Instant::now());
+                    }
+                }
+                Some(HubEvent::Error(message)) => self.broadcast(&Event::Error { message }),
+                None => {}
+            },
+            PluginMsg::ScanDone(list) => {
+                self.plugins.scan_done(list);
+                let ev = Event::PluginList { list: self.plugins.list() };
+                self.broadcast(&ev);
+            }
+        }
+    }
+
     /// The one path every change takes, whether from a client or the tray.
     fn apply_command(&mut self, command: Command) -> Result<(), String> {
         self.config.apply(&command)?;
@@ -378,6 +443,15 @@ impl Server {
             self.rebuild_at = Some(Instant::now() + Duration::from_millis(250));
         } else {
             self.engine.apply(&self.config, &command);
+        }
+        // Plugin effects: a parameter goes to the plugin; added, removed or
+        // replaced plugins start or stop.
+        if let Command::SetEffectParam { effect, param, value, .. } = &command {
+            if let Some(id) = tidepool_proto::effects::plugin_param_key(param) {
+                self.plugins.set_param(*effect, id, *value as f64);
+            }
+        } else {
+            self.sync_plugins();
         }
         self.dirty_since = Some(Instant::now());
         let rev = self.rev;
@@ -549,6 +623,22 @@ impl Server {
                 let st = self.stats_for(id);
                 self.reply(id, Event::Stats(st));
             }
+            Request::ListPlugins => self.reply(id, Event::PluginList { list: self.plugins.list() }),
+            Request::ScanPlugins => {
+                let folders = self.config.plugin_folders.clone();
+                self.plugins.scan(&folders);
+                let ev = Event::PluginList { list: self.plugins.list() };
+                self.broadcast(&ev);
+            }
+            Request::OpenPluginEditor { effect } => {
+                if let Err(message) = self.plugins.open_editor(effect) {
+                    self.reply(id, Event::Error { message });
+                }
+            }
+            Request::RestartPlugin { effect } => match self.plugins.restart(effect, self.period) {
+                Ok(()) => self.broadcast_plugins(),
+                Err(message) => self.reply(id, Event::Error { message }),
+            },
             Request::RestartAudio => {
                 self.full_restart = true;
                 self.rebuild_at = Some(Instant::now());
@@ -669,6 +759,9 @@ impl Server {
         if let Some(t) = self.dirty_since {
             wake = wake.min(t + Duration::from_secs(1));
         }
+        if self.plugins.has_plugins() {
+            wake = wake.min(now + Duration::from_millis(100));
+        }
         wake
     }
 
@@ -693,9 +786,23 @@ impl Server {
             }
             // Give devices a moment to open before reporting status.
             std::thread::sleep(Duration::from_millis(50));
+            // Plugins follow a new sample rate or period.
+            self.sync_plugins();
             let ev = self.state_event();
             self.broadcast(&ev);
             self.update_tray();
+        }
+        // Plugin processes: watch them, save their state, report changes.
+        if self.plugins.has_plugins() {
+            self.plugins.tick(self.period);
+        }
+        if now >= self.last_plugin_status + Duration::from_millis(100) && self.plugins.take_changed() {
+            self.broadcast_plugins();
+        }
+        // Latency compensation follows effects switched on and off.
+        if now >= self.last_align + Duration::from_millis(500) {
+            self.last_align = now;
+            self.engine.align(&self.config);
         }
         // While recording, the status (length, file sizes) once a second;
         // once more when a recording ends by itself (disk full, ...).
@@ -782,6 +889,7 @@ impl Server {
                     let ev = Event::Status { status: self.status() };
                     self.broadcast(&ev);
                 }
+                Ok(Ctl::Plugin(msg)) => self.on_plugin(msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -797,6 +905,18 @@ impl Server {
             }
             r.join();
         }
+        // Plugins with unsaved changes: their state first (briefly).
+        if self.plugins.request_dirty_states() > 0 {
+            let end = Instant::now() + Duration::from_secs(1);
+            while self.plugins.awaiting_states() {
+                match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                    Ok(Ctl::Plugin(msg)) => self.on_plugin(msg),
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        self.plugins.shutdown();
         std::thread::sleep(Duration::from_millis(100));
         self.engine.stop();
         self.cables.shutdown();

@@ -1,5 +1,6 @@
 // Reusable controls. All styling comes from Theme.
 
+import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 
 export component Icon inherits Path {
@@ -374,23 +375,26 @@ export component Dropdown inherits Rectangle {
             border-color: Theme.border-strong;
             drop-shadow-blur: 18px;
             drop-shadow-color: #00000090;
-            VerticalLayout {
-                padding: 4px;
-                for item[i] in root.items : Rectangle {
-                    height: 28px;
-                    border-radius: Theme.r-xs;
-                    background: ita.has-hover ? Theme.card-hover : i == root.current ? Theme.accent-soft : transparent;
-                    Text {
-                        x: 8px;
-                        width: parent.width - 16px;
-                        text: item;
-                        color: i == root.current ? Theme.accent : Theme.text;
-                        font-size: Theme.f-md;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    ita := TouchArea {
-                        clicked => { root.selected(i); }
+            // Long lists scroll (at most 10 rows show).
+            ScrollView {
+                VerticalLayout {
+                    padding: 4px;
+                    for item[i] in root.items : Rectangle {
+                        height: 28px;
+                        border-radius: Theme.r-xs;
+                        background: ita.has-hover ? Theme.card-hover : i == root.current ? Theme.accent-soft : transparent;
+                        Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            text: item;
+                            color: i == root.current ? Theme.accent : Theme.text;
+                            font-size: Theme.f-md;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        ita := TouchArea {
+                            clicked => { root.selected(i); }
+                        }
                     }
                 }
             }

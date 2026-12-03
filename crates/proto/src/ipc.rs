@@ -49,6 +49,15 @@ pub enum Request {
     /// track, in a new dated folder).
     StartRecording,
     StopRecording,
+    /// VST3 plugins: the list from the last scan (`plugin_list`).
+    ListPlugins,
+    /// Look for plugins again (standard VST3 folders and `plugin_folders`);
+    /// `plugin_list` with `scanning: true` now, the result when done.
+    ScanPlugins,
+    /// Open a plugin effect's own window (or bring it forward).
+    OpenPluginEditor { effect: crate::effects::EffectId },
+    /// Start a plugin that stopped (crashed, hung) again.
+    RestartPlugin { effect: crate::effects::EffectId },
     /// Close and reopen every audio stream without changing settings.
     RestartAudio,
     /// Stop the engine process (UI "Exit" / tray "Exit").
@@ -70,6 +79,10 @@ pub enum Event {
     Meters(MeterFrame),
     Stats(EngineStats),
     FactoryPresets { effects: Vec<crate::presets::NamedEffect>, chains: Vec<crate::presets::NamedChain> },
+    /// Plugins found by scanning.
+    PluginList { list: PluginList },
+    /// Plugin effects while they run (also in `EngineStatus::plugins`).
+    Plugins { plugins: Vec<PluginStatus> },
     Error { message: String },
     /// Ask a connected window to show itself (tray "Open mixer").
     Activate,
@@ -163,6 +176,9 @@ pub struct EngineStatus {
     /// Where recordings go (the configured folder, or the default).
     #[serde(default)]
     pub record_folder: String,
+    /// Plugin effects: running, starting, stopped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<PluginStatus>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -185,10 +201,39 @@ fn is_zero(v: &f32) -> bool {
     *v == 0.0
 }
 
+/// Live readings of one effect (in a chain), for its editor.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct EffectMeter {
+    pub id: u32,
+    /// Deepest gain reduction since the last frame, dB (<= 0).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gr_db: f32,
+    /// Loudest detector level since the last frame: dBFS (compressor,
+    /// expander, gate, limiter, a ducker's key), LUFS (loudness).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_db: Option<f32>,
+    /// A gate that's open, or noise suppression hearing a voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+    /// The gain an automatic effect is applying now (auto gain, loudness), dB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<f32>,
+    /// Delay the effect adds right now, frames.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub latency: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct MeterFrame {
     pub strips: Vec<ChannelMeter>,
     pub buses: Vec<ChannelMeter>,
+    /// Per-effect readings (every effect in every chain).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectMeter>,
 }
 
 impl MeterFrame {
@@ -325,4 +370,101 @@ pub struct RecordingStatus {
 pub struct RecordedFile {
     pub name: String,
     pub bytes: u64,
+}
+
+/// A VST3 effect found by scanning.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct PluginEntry {
+    pub path: String,
+    pub class_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub vendor: String,
+    /// VST3 subcategories ("Fx|Dynamics"...).
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub version: String,
+}
+
+/// A plugin file that couldn't be scanned, and why.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct PluginProblem {
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct PluginList {
+    pub plugins: Vec<PluginEntry>,
+    #[serde(default)]
+    pub problems: Vec<PluginProblem>,
+    /// The folders that were looked in.
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// A scan is running (the list is the previous one).
+    #[serde(default)]
+    pub scanning: bool,
+    /// When the list was made, seconds since 1970 (0: never scanned).
+    #[serde(default)]
+    pub scanned_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginRun {
+    /// Its process is starting or loading the plugin (the effect passes
+    /// audio through meanwhile).
+    #[default]
+    Starting,
+    Running,
+    /// Stopped: crashed, stopped responding, or couldn't load
+    /// (`message` says which). Audio passes through.
+    Stopped,
+}
+
+/// A plugin parameter, as the plugin describes it. Values are normalized
+/// (0..=1); `text` is the plugin's own display of the value.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct PluginParam {
+    pub id: u32,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub units: String,
+    /// 0: continuous, else the number of steps (1: a switch).
+    #[serde(default)]
+    pub steps: i32,
+    pub default: f64,
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct PluginStatus {
+    /// The effect's id.
+    pub effect: u32,
+    pub run: PluginRun,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The plugin's own delay, frames.
+    #[serde(default)]
+    pub plugin_latency: u32,
+    /// The whole delay the effect adds (the plugin's plus the hand-over
+    /// buffer to its process), frames.
+    #[serde(default)]
+    pub latency: u32,
+    #[serde(default)]
+    pub has_editor: bool,
+    #[serde(default)]
+    pub editor_open: bool,
+    /// Its parameters (the first 128 that can be automated).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<PluginParam>,
+    /// Blocks passed through unprocessed because the plugin was late.
+    #[serde(default)]
+    pub late_blocks: u64,
+    /// How often it was restarted after stopping.
+    #[serde(default)]
+    pub restarts: u32,
 }

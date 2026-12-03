@@ -168,3 +168,20 @@ Single runs while the PC was busy with other work, so treat them as upper bounds
 | Audio thread | One copy of each track's block into its ring per block (a strip's or bus's 2 × block samples); nothing when not recording |
 | Memory | 3 s ring per track: 1.15 MB per track at 48 kHz, 2.3 MB at 96 kHz; plus a 256 KB write buffer per file |
 | Disk | 24-bit stereo at 48 kHz: 288 KB/s per track (1 GB per hour); 32-bit float: 384 KB/s |
+
+## Live effect readings and latency compensation (2026-12-02)
+
+| Measure | Result |
+|---|---|
+| Per-effect readings, audio thread | A few atomic stores per active effect per block (compressor, gate, expander, limiter, ducker also track one max per sample) |
+| Dry delay lines | Only in effects that can delay: up to 5 ms (limiter), 50 ms (pitch shift), 20 ms (phase), 43 ms (noise suppression) of stereo audio each, always running (a copy per block) |
+| Alignment | Twice a second on the control side; nothing on the audio thread unless a delay changes |
+
+## VST3 plugins (2026-12-03)
+
+| Measure | Result |
+|---|---|
+| Audio thread, per plugin effect | Two copies of the block (into and out of shared memory) and one event signal per block; it never waits for the plugin |
+| Delay | Two engine periods plus 64 frames: 11.3 ms at a 5 ms period, 21.3 ms at 10 ms, plus the plugin's own. Compensated like any effect's delay |
+| Memory, engine side | About 450 KB per plugin effect for its dry delay line (up to 1 s of plugin latency plus the hand-over), and about 140 KB of shared memory for the two rings |
+| Plugin processes | One per plugin effect; its CPU and memory are the plugin's own plus a small host. Not yet measured with real plugins (none installed on the dev machine): planned for Phase 8's profiling |

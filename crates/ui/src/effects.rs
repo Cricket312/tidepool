@@ -195,7 +195,10 @@ impl App {
     pub(crate) fn refresh_effects(&mut self) {
         let Some(ui) = self.ui() else { return };
         let store = ui.global::<Store>();
-        store.set_fx_types(ModelRc::new(VecModel::from(EffectType::ALL.iter().map(|t| SharedString::from(t.label())).collect::<Vec<_>>())));
+        // Tidepool's effects, then "VST3 plugin…" (opens the plugin picker).
+        let mut types: Vec<SharedString> = EffectType::ALL.iter().map(|t| SharedString::from(t.label())).collect();
+        types.push("VST3 plugin…".into());
+        store.set_fx_types(ModelRc::new(VecModel::from(types)));
         let Some((own, effects, bypass)) = chain_of(self) else {
             store.set_fx_rows(ModelRc::default());
             store.set_fx_has_sel(false);
@@ -215,9 +218,15 @@ impl App {
             .iter()
             .map(|e| FxRow {
                 id: e.id as i32,
-                name: e.kind.effect_type().label().into(),
+                name: match &e.kind {
+                    EffectKind::Plugin(p) => p.name.clone().into(),
+                    k => k.effect_type().label().into(),
+                },
                 summary: {
-                    let mut s = e.kind.summary();
+                    let mut s = match &e.kind {
+                        EffectKind::Plugin(p) => crate::plugins_ui::row_summary(p, self.plugin_status(e.id)),
+                        k => k.summary(),
+                    };
                     match e.key {
                         Some(k) => s = format!("key {} · {s}", key_name(cfg, k)),
                         None if e.kind.effect_type() == EffectType::Ducker => s = format!("no key set · {s}"),
@@ -230,6 +239,7 @@ impl App {
                 },
                 on: e.enabled,
                 selected: self.fx_sel == Some(e.id),
+                drop_mark: 0,
             })
             .collect();
         store.set_fx_rows(ModelRc::new(VecModel::from(rows)));
@@ -260,6 +270,9 @@ impl App {
         store.set_fx_save_name(suggestion.into());
         let Some(e) = sel else {
             self.fx_effect_choices.clear();
+            self.refresh_fx_graph(None);
+            self.refresh_plugin_effect(None);
+            self.refresh_fx_meters();
             store.set_fx_effect_presets(ModelRc::default());
             store.set_fx_has_sel(false);
             return;
@@ -305,6 +318,12 @@ impl App {
             })
             .collect();
         store.set_fx_params(ModelRc::new(VecModel::from(params)));
+        // A plugin: its name, state and parameters instead.
+        let e2 = e.clone();
+        self.refresh_plugin_effect(Some(&e2));
+        let kind = e.kind.clone();
+        self.refresh_fx_graph(Some(&kind));
+        self.refresh_fx_meters();
     }
 
     fn fx_target(&self) -> Option<Target> {
@@ -328,6 +347,10 @@ impl App {
 pub fn connect(store: &Store) {
     store.on_fx_add(|i| {
         with_app(|a| {
+            if i as usize == EffectType::ALL.len() {
+                a.start_plugin_pick();
+                return;
+            }
             let (Some(target), Some(t)) = (a.fx_target(), EffectType::ALL.get(i.max(0) as usize)) else { return };
             a.fx_select_last = true;
             a.cmd(Command::AddEffect { target, effect_type: *t, index: None });
@@ -452,6 +475,12 @@ pub fn connect(store: &Store) {
     });
     store.on_fx_param(|key, n| {
         with_app(|a| {
+            if let (Some(_), Some(target), Some(id)) = (crate::plugins_ui::plugin_param(&key), a.fx_target(), a.fx_sel) {
+                if a.fx_effect(id).is_some_and(|e| matches!(e.kind, EffectKind::Plugin(_))) {
+                    a.cmd(Command::SetEffectParam { target, effect: id, param: key.to_string(), value: n.clamp(0.0, 1.0) });
+                    return;
+                }
+            }
             if let Some((target, id, info, _)) = a.fx_param(key.as_str()) {
                 a.cmd(Command::SetEffectParam { target, effect: id, param: info.key.clone(), value: from_norm(&info, n) });
             }
@@ -459,6 +488,12 @@ pub fn connect(store: &Store) {
     });
     store.on_fx_param_switch(|key| {
         with_app(|a| {
+            if let (Some(pid), Some(target), Some(id)) = (crate::plugins_ui::plugin_param(&key), a.fx_target(), a.fx_sel) {
+                if let Some(v) = a.plugin_status(id).and_then(|s| s.params.iter().find(|p| p.id == pid)).map(|p| p.value) {
+                    a.cmd(Command::SetEffectParam { target, effect: id, param: key.to_string(), value: if v >= 0.5 { 0.0 } else { 1.0 } });
+                    return;
+                }
+            }
             if let Some((target, id, info, v)) = a.fx_param(key.as_str()) {
                 a.cmd(Command::SetEffectParam { target, effect: id, param: info.key, value: if v >= 0.5 { 0.0 } else { 1.0 } });
             }
