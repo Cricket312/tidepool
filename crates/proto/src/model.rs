@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use tidepool_dsp::{eq::default_bands, CompressorParams, EqBand, NoiseGateParams, MAX_EQ_BANDS};
 
 use crate::macros::{MacroButton, MacroId, MAX_MACROS};
+use crate::surround::{BusLayout, SurroundPosition};
 use crate::effects::{Effect, EffectId, EffectKind, EffectType, PluginParams, PluginState, MAX_EFFECTS};
 use crate::presets::{self, ChainPreset, EffectPreset, KeyName, PresetEffect, PresetId, PresetLibrary, PresetRef, MAX_PRESETS};
 use crate::recording::{RecordFormat, RecordingConfig, MAX_TRACKS};
@@ -215,6 +216,9 @@ pub struct Route {
     pub pre_fader: bool,
     #[serde(default, skip_serializing_if = "RouteChannels::is_stereo")]
     pub channels: RouteChannels,
+    /// Where the route lands on a surround bus (ignored on stereo buses).
+    #[serde(default, skip_serializing_if = "SurroundPosition::is_front")]
+    pub position: SurroundPosition,
 }
 
 /// Which of the source's channels a route carries.
@@ -600,6 +604,9 @@ pub struct BusConfig {
     /// app can use the device meanwhile (device outputs only).
     #[serde(default, skip_serializing_if = "is_false")]
     pub exclusive: bool,
+    /// Stereo, or a surround layout (4, 6 or 8 channels).
+    #[serde(default, skip_serializing_if = "BusLayout::is_stereo")]
+    pub layout: BusLayout,
 }
 
 impl Default for BusConfig {
@@ -621,6 +628,7 @@ impl Default for BusConfig {
             mono: false,
             align_inputs: false,
             exclusive: false,
+            layout: BusLayout::Stereo,
         }
     }
 }
@@ -656,6 +664,7 @@ pub struct EffectiveRoute {
     pub delay_ms: f32,
     pub pre_fader: bool,
     pub channels: RouteChannels,
+    pub position: SurroundPosition,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -813,6 +822,10 @@ pub enum Command {
     SetBusLimiter { bus: BusId, on: bool },
     /// Exclusive mode for a bus that plays into a device (reopens it).
     SetBusExclusive { bus: BusId, on: bool },
+    /// A bus's channel layout: stereo or surround (reopens its output).
+    SetBusLayout { bus: BusId, layout: BusLayout },
+    /// Where a route lands on a surround bus.
+    SetRoutePosition { strip: StripId, bus: BusId, position: SurroundPosition },
     SetEngine { settings: EngineSettings },
     /// Latency compensation for one strip-to-bus route (0..=500 ms).
     SetRouteDelay { strip: StripId, bus: BusId, ms: f32 },
@@ -870,6 +883,7 @@ impl Command {
                 | Command::MoveBus { .. }
                 | Command::SetBusOutput { .. }
                 | Command::SetBusExclusive { .. }
+                | Command::SetBusLayout { .. }
                 | Command::SetEngine { .. }
                 | Command::AddCable { .. }
                 | Command::RemoveCable { .. }
@@ -1151,7 +1165,7 @@ impl MixerConfig {
     /// automatic mix-minus send.
     pub fn effective_route(&self, s: &StripConfig, b: &BusConfig) -> Option<EffectiveRoute> {
         if let Some(r) = s.route(b.id) {
-            return Some(EffectiveRoute { level_db: r.level_db, delay_ms: r.delay_ms, pre_fader: r.pre_fader, channels: r.channels });
+            return Some(EffectiveRoute { level_db: r.level_db, delay_ms: r.delay_ms, pre_fader: r.pre_fader, channels: r.channels, position: r.position });
         }
         let mm = b.mix_minus.as_ref()?;
         if mm.exclude.contains(&s.id) || matches!(s.source, StripSource::None) {
@@ -1162,7 +1176,7 @@ impl MixerConfig {
                 return None; // would feed the cable back into itself
             }
         }
-        Some(EffectiveRoute { level_db: 0.0, delay_ms: 0.0, pre_fader: false, channels: RouteChannels::Stereo })
+        Some(EffectiveRoute { level_db: 0.0, delay_ms: 0.0, pre_fader: false, channels: RouteChannels::Stereo, position: SurroundPosition::Front })
     }
 
     /// Bus indices in processing order: every bus comes after all buses that
@@ -1331,7 +1345,7 @@ impl MixerConfig {
                         }
                     }
                     (Some(_), false) => s.routes.retain(|r| r.bus != bus),
-                    (None, true) => s.routes.push(Route { bus, level_db: level.unwrap_or(0.0), delay_ms: 0.0, pre_fader: false, channels: RouteChannels::Stereo }),
+                    (None, true) => s.routes.push(Route { bus, level_db: level.unwrap_or(0.0), delay_ms: 0.0, pre_fader: false, channels: RouteChannels::Stereo, position: SurroundPosition::Front }),
                     (None, false) => {}
                 }
             }
@@ -1689,12 +1703,24 @@ impl MixerConfig {
             }
             SetBusOutput { bus, output } => {
                 self.check_output(&output)?;
+                let layout = self.bus(bus).map(|b| b.layout).unwrap_or_default();
+                self.check_layout(&output, layout)?;
                 self.bus_mut(bus)?.output = output;
             }
             SetBusFader { bus, db } => self.bus_mut(bus)?.fader_db = clamp_finite(db, FADER_OFF_DB, FADER_MAX_DB),
             SetBusMute { bus, on } => self.bus_mut(bus)?.mute = on,
             SetBusLimiter { bus, on } => self.bus_mut(bus)?.limiter = on,
             SetBusExclusive { bus, on } => self.bus_mut(bus)?.exclusive = on,
+            SetBusLayout { bus, layout } => {
+                let b = self.bus(bus).ok_or_else(|| format!("no bus {bus}"))?;
+                self.check_layout(&b.output, layout)?;
+                self.bus_mut(bus)?.layout = layout;
+            }
+            SetRoutePosition { strip, bus, position } => {
+                let s = self.strip_mut(strip)?;
+                let r = s.routes.iter_mut().find(|r| r.bus == bus).ok_or_else(|| format!("strip {strip} isn't routed to bus {bus}"))?;
+                r.position = position;
+            }
             SetEngine { settings } => {
                 self.engine = settings;
                 self.sanitize();
@@ -1832,6 +1858,18 @@ impl MixerConfig {
             if let Some(c) = self.virtual_devices.cable(*cable) {
                 if !c.has_channels(*channels) {
                     return Err(format!("{} has {} channels", c.name, c.channels));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A surround bus into a cable needs the cable to have its channels.
+    fn check_layout(&self, output: &BusOutput, layout: BusLayout) -> Result<(), String> {
+        if let BusOutput::Cable { cable, first_channel } = output {
+            if let Some(c) = self.virtual_devices.cable(*cable) {
+                if *first_channel as usize + layout.channels() > c.channels as usize {
+                    return Err(format!("{} has {} channels: a {} output needs {} from channel {}", c.name, c.channels, layout.label(), layout.channels(), first_channel + 1));
                 }
             }
         }

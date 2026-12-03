@@ -670,6 +670,11 @@ export component InspectorPanel inherits Rectangle {
                             selected(i) => { Store.route-channels(r.bus-id, i); }
                         }
                     }
+                    if !r.auto && r.surround : HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "Speakers"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                        Dropdown { width: 150px; items: Store.route-positions; current: r.position; selected(i) => { Store.route-position(r.bus-id, i); } }
+                    }
                     if !r.auto : ParamRow {
                         label: "Level";
                         value-text: r.level-text;
@@ -750,6 +755,15 @@ export component InspectorPanel inherits Rectangle {
                 changed(v) => { Store.bus-delay(v); }
             }
             HorizontalLayout {
+                spacing: Theme.s3;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: "Channels"; color: Theme.text; font-size: Theme.f-md; }
+                    Text { text: Store.bus-surround ? "Surround: each route picks its speakers (Inputs → Routing). Effects and Mono are for stereo outputs; meters and recordings show the stereo downmix." : "Stereo, or surround for 4, 6 or 8 speakers."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                }
+                VerticalLayout { alignment: center; Dropdown { width: 130px; items: Store.bus-layouts; current: Store.bus-layout; selected(i) => { Store.bus-layout-set(i); } } }
+            }
+            if !Store.bus-surround : HorizontalLayout {
                 spacing: Theme.s3;
                 Text { text: "Mono"; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; horizontal-stretch: 1; }
                 Switch { on: Store.bus-mono; toggled => { Store.bus-mono-toggle(); } }

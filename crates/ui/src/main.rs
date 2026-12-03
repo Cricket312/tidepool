@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tidepool_dsp::{EqBand, FilterKind};
+use tidepool_proto::surround::{BusLayout, SurroundPosition};
 use tidepool_proto::ipc::{DeviceInfo, EngineStats, EngineStatus, Event, Flow, PermissionKind, Request, SessionInfo};
 use tidepool_proto::model::{
     BusOutput, CableModel, CableTap, Command, CompConfig, EngineSettings, GateConfig, InputChannels, MixerConfig, OutputLatency,
@@ -279,9 +280,12 @@ impl App {
                         pre: r.pre_fader,
                         channels: view::channels_index(r.channels),
                         auto,
+                        surround: !b.layout.is_stereo(),
+                        position: SurroundPosition::ALL.iter().position(|p| *p == r.position).unwrap_or(0) as i32,
                     })
                     .collect();
                 store.set_route_rows(ModelRc::new(VecModel::from(rows)));
+                store.set_route_positions(ModelRc::new(VecModel::from(SurroundPosition::ALL.iter().map(|p| SharedString::from(p.label())).collect::<Vec<_>>())));
                 let path = self.status.inputs.iter().find(|st| st.name.starts_with(&s.name) && st.ok).map(|st| st.latency_ms);
                 store.set_route_hint(
                     format!(
@@ -329,6 +333,9 @@ impl App {
                 store.set_bus_delay_text(if b.delay_ms <= 0.0 { "No delay".into() } else { format!("{:.1} ms", b.delay_ms).into() });
                 store.set_bus_mono(b.mono);
                 store.set_bus_align(b.align_inputs);
+                store.set_bus_layouts(ModelRc::new(VecModel::from(BusLayout::ALL.iter().map(|l| SharedString::from(l.label())).collect::<Vec<_>>())));
+                store.set_bus_layout(BusLayout::ALL.iter().position(|l| *l == b.layout).unwrap_or(0) as i32);
+                store.set_bus_surround(!b.layout.is_stereo());
                 store.set_bus_route_hint(
                     "A bus can feed other buses (a submix, e.g. a Stream bus mixed into your headphones). Tidepool refuses any send that would loop audio back into itself."
                         .into(),
@@ -1068,6 +1075,18 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|a| a == "--dev-demo-plugin") {
         with_app(|a| a.add_demo_plugin());
     }
+    // --dev-demo-surround (with --dev-demo-mix): the first output is 5.1 and
+    // the first input lands on its centre speaker.
+    if std::env::args().any(|a| a == "--dev-demo-surround") {
+        with_app(|a| {
+            if let (true, Some(cfg)) = (a.demo, a.config.as_mut()) {
+                if let (Some(b), Some(s)) = (cfg.buses.first().map(|b| b.id), cfg.strips.first().map(|s| s.id)) {
+                    let _ = cfg.apply(&Command::SetBusLayout { bus: b, layout: BusLayout::Surround51 });
+                    let _ = cfg.apply(&Command::SetRoutePosition { strip: s, bus: b, position: SurroundPosition::Center });
+                }
+            }
+        });
+    }
     if std::env::args().any(|a| a == "--dev-demo-macros") {
         with_app(|a| a.add_demo_macros());
     }
@@ -1462,6 +1481,20 @@ fn main() -> Result<(), slint::PlatformError> {
         with_app(|a| {
             if let Some(Target::Strip(strip)) = a.selected {
                 a.cmd(Command::SetRouteOptions { strip, bus: bus as u32, pre_fader: None, channels: Some(view::channels_from_index(i)) });
+            }
+        });
+    });
+    store.on_route_position(|bus, i| {
+        with_app(|a| {
+            if let (Some(Target::Strip(strip)), Some(position)) = (a.selected, SurroundPosition::ALL.get(i.max(0) as usize)) {
+                a.cmd(Command::SetRoutePosition { strip, bus: bus as u32, position: *position });
+            }
+        });
+    });
+    store.on_bus_layout_set(|i| {
+        with_app(|a| {
+            if let (Some(Target::Bus(bus)), Some(layout)) = (a.selected, BusLayout::ALL.get(i.max(0) as usize)) {
+                a.cmd(Command::SetBusLayout { bus, layout: *layout });
             }
         });
     });

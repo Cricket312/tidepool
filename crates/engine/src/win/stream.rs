@@ -426,6 +426,34 @@ pub fn stereo_to_device(stereo: &[f32], dst: &mut [f32], channels: usize) {
     }
 }
 
+/// A bus's `bus_ch`-channel output into a device buffer of `dev_ch` channels.
+/// Stereo follows the bus's channel map; a surround bus goes to the device's
+/// first channels in Windows' speaker order, or folds to stereo when the
+/// device has fewer channels.
+pub fn bus_to_device(src: &[f32], bus_ch: usize, dst: &mut [f32], dev_ch: usize, map: tidepool_proto::model::OutputChannels) {
+    use tidepool_proto::surround::{downmix_matrix, BusLayout};
+    if bus_ch == 2 {
+        return stereo_to_device_map(src, dst, dev_ch, map);
+    }
+    if dev_ch >= bus_ch {
+        for (d, s) in dst.chunks_exact_mut(dev_ch).zip(src.chunks_exact(bus_ch)) {
+            d[..bus_ch].copy_from_slice(s);
+            d[bus_ch..].fill(0.0);
+        }
+        return;
+    }
+    let layout = BusLayout::ALL.into_iter().find(|l| l.channels() == bus_ch).unwrap_or_default();
+    let m = downmix_matrix(layout);
+    for (d, s) in dst.chunks_exact_mut(dev_ch).zip(src.chunks_exact(bus_ch)) {
+        let (mut l, mut r) = (0.0, 0.0);
+        for (c, v) in s.iter().enumerate() {
+            l += m[c][0] * v;
+            r += m[c][1] * v;
+        }
+        stereo_to_device_map(&[l, r], d, dev_ch, map);
+    }
+}
+
 /// Engine stereo to a device buffer of `channels` channels, as a bus's
 /// channel map says. A pair past the device's channels uses its last two.
 pub fn stereo_to_device_map(stereo: &[f32], dst: &mut [f32], channels: usize, map: tidepool_proto::model::OutputChannels) {
@@ -665,6 +693,16 @@ mod map_tests {
         let mut mono = [0.0f32; 2];
         stereo_to_device_map(&st, &mut mono, 1, OutputChannels::Pair { first: 0 });
         assert_eq!(mono, [0.0, 0.5]);
+        // A 5.1 bus: straight into an 8-channel device (the rest silent), or
+        // folded to stereo for a stereo one.
+        let six = [0.5, 0.25, 0.4, 0.9, 0.2, 0.1];
+        let mut eight = [9.0f32; 8];
+        bus_to_device(&six, 6, &mut eight, 8, OutputChannels::Auto);
+        assert_eq!(eight, [0.5, 0.25, 0.4, 0.9, 0.2, 0.1, 0.0, 0.0]);
+        let mut two = [0.0f32; 2];
+        bus_to_device(&six, 6, &mut two, 2, OutputChannels::Auto);
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((two[0] - (0.5 + h * 0.4 + h * 0.2)).abs() < 1e-6 && (two[1] - (0.25 + h * 0.4 + h * 0.1)).abs() < 1e-6, "{two:?}");
     }
 }
 

@@ -6,9 +6,10 @@
 //! line crossfades between the old and new read positions (10 ms) so the
 //! change doesn't click.
 
-/// Interleaved stereo delay line.
+/// Interleaved delay line (stereo unless made with `with_channels`).
 pub struct DelayLine {
     buf: Box<[f32]>,
+    ch: usize,
     cap: usize,
     pos: usize,
     delay: usize,
@@ -20,9 +21,16 @@ pub struct DelayLine {
 impl DelayLine {
     /// `max_frames`: the longest delay this line will ever hold.
     pub fn new(max_frames: usize, delay: usize, sample_rate: u32) -> Self {
+        Self::with_channels(max_frames, delay, sample_rate, 2)
+    }
+
+    /// A line for `channels` interleaved channels (surround buses).
+    pub fn with_channels(max_frames: usize, delay: usize, sample_rate: u32, channels: usize) -> Self {
         let cap = max_frames + 1;
+        let ch = channels.max(1);
         DelayLine {
-            buf: vec![0.0; cap * 2].into_boxed_slice(),
+            buf: vec![0.0; cap * ch].into_boxed_slice(),
+            ch,
             cap,
             pos: 0,
             delay: delay.min(cap - 1),
@@ -30,6 +38,10 @@ impl DelayLine {
             fade: 0,
             fade_len: (sample_rate as usize / 100).max(1),
         }
+    }
+
+    pub fn channels(&self) -> usize {
+        self.ch
     }
 
     pub fn capacity(&self) -> usize {
@@ -53,30 +65,30 @@ impl DelayLine {
     }
 
     #[inline]
-    fn read(&self, delay: usize) -> (f32, f32) {
-        let i = (self.pos + self.cap - delay) % self.cap;
-        (self.buf[2 * i], self.buf[2 * i + 1])
+    fn at(&self, delay: usize) -> usize {
+        (self.pos + self.cap - delay) % self.cap * self.ch
     }
 
     /// Write `input` and produce the delayed signal in `out` (same length).
     pub fn process(&mut self, input: &[f32], out: &mut [f32]) {
-        for (x, y) in input.chunks_exact(2).zip(out.chunks_exact_mut(2)) {
-            self.buf[2 * self.pos] = x[0];
-            self.buf[2 * self.pos + 1] = x[1];
+        let ch = self.ch;
+        for (x, y) in input.chunks_exact(ch).zip(out.chunks_exact_mut(ch)) {
+            let w = self.pos * ch;
+            self.buf[w..w + ch].copy_from_slice(x);
             if self.fade > 0 {
                 let t = 1.0 - self.fade as f32 / self.fade_len as f32;
-                let (ol, or) = self.read(self.delay);
-                let (nl, nr) = self.read(self.target);
-                y[0] = ol + (nl - ol) * t;
-                y[1] = or + (nr - or) * t;
+                let (o, n) = (self.at(self.delay), self.at(self.target));
+                for c in 0..ch {
+                    let (a, b) = (self.buf[o + c], self.buf[n + c]);
+                    y[c] = a + (b - a) * t;
+                }
                 self.fade -= 1;
                 if self.fade == 0 {
                     self.delay = self.target;
                 }
             } else {
-                let (l, r) = self.read(self.delay);
-                y[0] = l;
-                y[1] = r;
+                let o = self.at(self.delay);
+                y.copy_from_slice(&self.buf[o..o + ch]);
             }
             self.pos = (self.pos + 1) % self.cap;
         }
@@ -98,6 +110,17 @@ mod tests {
             assert_eq!(out[2 * i], expect);
             assert_eq!(out[2 * i + 1], -expect);
         }
+    }
+
+    #[test]
+    fn six_channels() {
+        let mut d = DelayLine::with_channels(50, 3, 48_000, 6);
+        let input: Vec<f32> = (0..6 * 10).map(|i| i as f32).collect();
+        let mut out = vec![0.0; input.len()];
+        d.process(&input, &mut out);
+        assert!(out[..18].iter().all(|&x| x == 0.0));
+        assert_eq!(&out[18..], &input[..input.len() - 18], "every channel 3 frames late");
+        assert_eq!(d.channels(), 6);
     }
 
     #[test]

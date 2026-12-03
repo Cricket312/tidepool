@@ -21,6 +21,7 @@ use std::sync::Arc;
 use rtrb::{Consumer, Producer};
 use tidepool_dsp::{db_to_lin, GainSmoother, SafetyLimiter, StereoMeter};
 use tidepool_proto::model::{MixerConfig, RouteChannels, FADER_OFF_DB, MAX_BUS_DELAY_MS, MAX_ROUTE_DELAY_MS};
+use tidepool_proto::surround::{convert_matrix, downmix_matrix, route_matrix, BusLayout, MAX_BUS_CHANNELS};
 
 use crate::bridge::{BridgeConsumer, BridgeProducer};
 use crate::delay::DelayLine;
@@ -62,6 +63,9 @@ pub enum BusSink {
     Main,
     /// A secondary device, fed through a clock bridge.
     Bridge(BridgeProducer),
+    /// A surround bus into a secondary device or a cable: one bridge per
+    /// channel pair (all fed the same way, so they stay sample-aligned).
+    Pairs(Vec<BridgeProducer>),
 }
 
 struct StripRt {
@@ -83,6 +87,9 @@ struct RouteRt {
     gain: GainSmoother,
     pre_fader: bool,
     channels: RouteChannels,
+    /// Where it lands on a surround bus: weights of left and right per bus
+    /// channel.
+    matrix: [[f32; 2]; MAX_BUS_CHANNELS],
     /// Latency compensation, only for routes that have (had) a delay.
     delay: Option<Box<DelayLine>>,
 }
@@ -94,6 +101,9 @@ impl RouteRt {
 }
 
 struct BusRt {
+    layout: BusLayout,
+    /// Channels in `buf` (2 for stereo).
+    ch: usize,
     fader_db: f32,
     mute: bool,
     fader: GainSmoother,
@@ -101,6 +111,8 @@ struct BusRt {
     chain: Box<Chain>,
     limiter_on: bool,
     limiter: SafetyLimiter,
+    /// Surround buses: one more limiter per further channel pair.
+    pair_limiters: Vec<SafetyLimiter>,
     meter: StereoMeter,
     mono: bool,
     /// Submix send level to each bus slot (target 0 = no send).
@@ -134,6 +146,9 @@ pub struct Mixer {
     /// A send after its channel mode / delay; also the submix copy.
     tmp: Vec<f32>,
     tmp2: Vec<f32>,
+    /// A surround bus folded to stereo (meters, keys, recording), or one
+    /// of its channel pairs.
+    mixdown: Vec<f32>,
     meters: Arc<MeterBank>,
     msgs: Consumer<RtMsg>,
     allocs: Option<Consumer<RtAlloc>>,
@@ -238,6 +253,65 @@ fn mix_into(dst: &mut [f32], src: &[f32], gain: &mut GainSmoother) {
     }
 }
 
+/// `dst` (`ch` channels) += stereo `src` through a route's speaker weights,
+/// times its (possibly ramping) gain.
+#[inline]
+fn mix_matrix(dst: &mut [f32], ch: usize, src: &[f32], gain: &mut GainSmoother, m: &[[f32; 2]; MAX_BUS_CHANNELS]) {
+    for (d, x) in dst.chunks_exact_mut(ch).zip(src.chunks_exact(2)) {
+        let g = gain.next();
+        let (l, r) = (x[0] * g, x[1] * g);
+        for (c, y) in d.iter_mut().enumerate() {
+            let w = m[c];
+            *y += w[0] * l + w[1] * r;
+        }
+    }
+}
+
+/// `dst` (`dch` channels) += `src` (`sch` channels) through a layout
+/// conversion (`m[d][s]`), times the send's gain.
+#[inline]
+fn mix_convert(dst: &mut [f32], dch: usize, src: &[f32], sch: usize, gain: &mut GainSmoother, m: &[[f32; MAX_BUS_CHANNELS]; MAX_BUS_CHANNELS]) {
+    for (d, x) in dst.chunks_exact_mut(dch).zip(src.chunks_exact(sch)) {
+        let g = gain.next();
+        for (c, y) in d.iter_mut().enumerate() {
+            let row = &m[c];
+            let mut acc = 0.0;
+            for (s, v) in x.iter().enumerate() {
+                acc += row[s] * v;
+            }
+            *y += acc * g;
+        }
+    }
+}
+
+/// A surround buffer folded to stereo into `out`.
+fn fold(src: &[f32], ch: usize, m: &[[f32; 2]; MAX_BUS_CHANNELS], out: &mut [f32]) {
+    for (d, x) in out.chunks_exact_mut(2).zip(src.chunks_exact(ch)) {
+        let (mut l, mut r) = (0.0, 0.0);
+        for (c, v) in x.iter().enumerate() {
+            l += m[c][0] * v;
+            r += m[c][1] * v;
+        }
+        d[0] = l;
+        d[1] = r;
+    }
+}
+
+/// Copy channel pair `p` of an interleaved buffer to stereo `out`, or back.
+fn get_pair(src: &[f32], ch: usize, p: usize, out: &mut [f32]) {
+    for (d, x) in out.chunks_exact_mut(2).zip(src.chunks_exact(ch)) {
+        d[0] = x[2 * p];
+        d[1] = x[2 * p + 1];
+    }
+}
+
+fn put_pair(dst: &mut [f32], ch: usize, p: usize, src: &[f32]) {
+    for (x, d) in src.chunks_exact(2).zip(dst.chunks_exact_mut(ch)) {
+        d[2 * p] = x[0];
+        d[2 * p + 1] = x[1];
+    }
+}
+
 impl Mixer {
     /// Build a mixer for `config`. `inputs` and `sinks` are in strip/bus
     /// order. Initial parameters come straight from the config; gains start
@@ -275,6 +349,7 @@ impl Mixer {
                             gain: GainSmoother::new(r.map(|r| fader_lin(r.level_db)).unwrap_or(0.0), sample_rate, RAMP_MS),
                             pre_fader: r.is_some_and(|r| r.pre_fader),
                             channels: r.map(|r| r.channels).unwrap_or_default(),
+                            matrix: route_matrix(b.layout, r.map(|r| r.position).unwrap_or_default()),
                             delay: r.and_then(|r| line(r.delay_ms)),
                         }
                     })
@@ -311,18 +386,25 @@ impl Mixer {
                     .iter()
                     .map(|to| GainSmoother::new(b.send(to.id).map(|s| fader_lin(s.level_db)).unwrap_or(0.0), sample_rate, RAMP_MS))
                     .collect();
+                let ch = b.layout.channels();
                 BusRt {
+                    layout: b.layout,
+                    ch,
                     fader_db: b.fader_db,
                     mute: b.mute,
                     fader: GainSmoother::new(g, sample_rate, RAMP_MS),
                     chain: Box::new(Chain::new_keyed(&b.effects, b.effects_bypass, sample_rate, &[], &map)),
                     limiter_on: b.limiter,
                     limiter: SafetyLimiter::new(sample_rate),
+                    pair_limiters: (1..ch / 2).map(|_| SafetyLimiter::new(sample_rate)).collect(),
                     meter: StereoMeter::new(sample_rate),
                     mono: b.mono,
                     sends,
-                    delay: line(b.delay_ms),
-                    buf: vec![0.0; MAX_BLOCK * 2],
+                    delay: {
+                        let d = delay_frames(b.delay_ms, sample_rate);
+                        (d > 0).then(|| Box::new(DelayLine::with_channels(delay_capacity(sample_rate), d, sample_rate, ch)))
+                    },
+                    buf: vec![0.0; MAX_BLOCK * ch],
                     sink,
                 }
             })
@@ -343,8 +425,9 @@ impl Mixer {
             rec: None,
             scratch: vec![0.0; MAX_BLOCK * 2],
             post: vec![0.0; MAX_BLOCK * 2],
-            tmp: vec![0.0; MAX_BLOCK * 2],
+            tmp: vec![0.0; MAX_BLOCK * MAX_BUS_CHANNELS],
             tmp2: vec![0.0; MAX_BLOCK * 2],
+            mixdown: vec![0.0; MAX_BLOCK * 2],
             meters,
             msgs,
             allocs: None,
@@ -491,10 +574,12 @@ impl Mixer {
                     r.gain.set_target(gain_db.map(fader_lin).unwrap_or(0.0));
                 }
             }
-            RtMsg::RouteOpts { strip, bus, pre_fader, channels } => {
+            RtMsg::RouteOpts { strip, bus, pre_fader, channels, position } => {
+                let layout = self.buses.get(bus as usize).map(|b| b.layout).unwrap_or_default();
                 if let Some(r) = self.strips.get_mut(strip as usize).and_then(|s| s.routes.get_mut(bus as usize)) {
                     r.pre_fader = pre_fader;
                     r.channels = channels;
+                    r.matrix = route_matrix(layout, position);
                 }
             }
             RtMsg::RouteDelay { strip, bus, frames } => {
@@ -561,7 +646,7 @@ impl Mixer {
 
     /// Process `frames` (<= MAX_BLOCK) and return the main bus's output, if
     /// there is a main bus.
-    pub fn process(&mut self, frames: usize) -> Option<&[f32]> {
+    pub fn process(&mut self, frames: usize) -> Option<(&[f32], usize)> {
         let frames = frames.min(MAX_BLOCK);
         while let Some(a) = self.allocs.as_mut().and_then(|q| q.pop().ok()) {
             self.handle_alloc(a);
@@ -578,10 +663,11 @@ impl Mixer {
             r.begin_block();
         }
         let n = frames * 2;
-        let Mixer { strips, buses, scratch, post, tmp, tmp2, meters, order, order_len, strip_order, strip_order_len, keys, rec, .. } = self;
-        let (scratch, post, tmp, tmp2) = (&mut scratch[..n], &mut post[..n], &mut tmp[..n], &mut tmp2[..n]);
+        let Mixer { strips, buses, scratch, post, tmp, tmp2, mixdown, meters, order, order_len, strip_order, strip_order_len, keys, rec, .. } = self;
+        // `tmp` stays whole: a surround bus's submix copy needs all its channels.
+        let (scratch, post, tmp2, mixdown) = (&mut scratch[..n], &mut post[..n], &mut tmp2[..n], &mut mixdown[..n]);
         for b in buses.iter_mut() {
-            b.buf[..n].fill(0.0);
+            b.buf[..frames * b.ch].fill(0.0);
         }
         let any_solo = strips.iter().any(|s| s.p.solo);
 
@@ -705,8 +791,9 @@ impl Mixer {
                 let src: &[f32] = if route.channels == RouteChannels::Stereo {
                     tap
                 } else {
-                    shuffle(route.channels, tap, tmp);
-                    tmp
+                    let t = &mut tmp[..n];
+                    shuffle(route.channels, tap, t);
+                    t
                 };
                 let src: &[f32] = match route.delay.as_mut() {
                     Some(d) => {
@@ -716,7 +803,11 @@ impl Mixer {
                     None => src,
                 };
                 if !route.silent() {
-                    mix_into(&mut bus.buf[..n], src, &mut route.gain);
+                    if bus.ch == 2 {
+                        mix_into(&mut bus.buf[..n], src, &mut route.gain);
+                    } else {
+                        mix_matrix(&mut bus.buf[..frames * bus.ch], bus.ch, src, &mut route.gain, &route.matrix);
+                    }
                 }
             }
         }
@@ -725,14 +816,20 @@ impl Mixer {
         for k in 0..*order_len {
             let bi = order[k] as usize;
             let Some(b) = buses.get_mut(bi) else { continue };
-            let buf = &mut b.buf[..n];
+            let ch = b.ch;
+            let nb = frames * ch;
+            let buf = &mut b.buf[..nb];
             let target = if b.mute { 0.0 } else { fader_lin(b.fader_db) };
             b.fader.set_target(target);
-            b.fader.apply_stereo(buf);
-            b.chain.process_keyed(buf, keys, meters.bus_fx.get(bi));
+            b.fader.apply_interleaved(buf, ch);
+            // Effects are stereo: a surround bus skips them.
+            if ch == 2 {
+                b.chain.process_keyed(buf, keys, meters.bus_fx.get(bi));
+            }
             let has_sends = b.sends.iter().any(|g| !(g.is_settled() && g.current() == 0.0));
             if has_sends {
-                tmp.copy_from_slice(buf);
+                tmp[..nb].copy_from_slice(buf);
+                let from = b.layout;
                 for to in 0..buses.len() {
                     if to == bi {
                         continue;
@@ -748,15 +845,30 @@ impl Mixer {
                     if g.is_settled() && g.current() == 0.0 {
                         continue;
                     }
-                    mix_into(&mut dst_bus.buf[..n], tmp, g);
+                    if ch == 2 && dst_bus.ch == 2 {
+                        mix_into(&mut dst_bus.buf[..n], &tmp[..n], g);
+                    } else {
+                        let dch = dst_bus.ch;
+                        mix_convert(&mut dst_bus.buf[..frames * dch], dch, &tmp[..nb], ch, g, &convert_matrix(from, dst_bus.layout));
+                    }
                 }
             }
             let b = &mut buses[bi];
-            let buf = &mut b.buf[..n];
+            let buf = &mut b.buf[..nb];
             if b.limiter_on {
-                b.limiter.process_stereo(buf);
+                if ch == 2 {
+                    b.limiter.process_stereo(buf);
+                } else {
+                    // One limiter per channel pair.
+                    for p in 0..ch / 2 {
+                        get_pair(buf, ch, p, mixdown);
+                        let lim = if p == 0 { &mut b.limiter } else { &mut b.pair_limiters[p - 1] };
+                        lim.process_stereo(mixdown);
+                        put_pair(buf, ch, p, mixdown);
+                    }
+                }
             }
-            if b.mono {
+            if b.mono && ch == 2 {
                 for f in buf.chunks_exact_mut(2) {
                     let m = 0.5 * (f[0] + f[1]);
                     f[0] = m;
@@ -767,22 +879,41 @@ impl Mixer {
                 // Last line of defence: never hand a device NaN/inf or >0 dBFS.
                 *x = if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 };
             }
-            b.meter.process(buf);
-            let red = if b.limiter_on { b.limiter.take_reduction_db() } else { 0.0 };
+            // Meters, sidechain keys and recordings are stereo: a surround
+            // bus folded down.
+            let st: &[f32] = if ch == 2 {
+                buf
+            } else {
+                fold(buf, ch, &downmix_matrix(b.layout), mixdown);
+                mixdown
+            };
+            b.meter.process(st);
+            let red = if b.limiter_on { b.pair_limiters.iter_mut().fold(b.limiter.take_reduction_db(), |r, l| r.min(l.take_reduction_db())) } else { 0.0 };
             meters.buses[bi].publish(&b.meter.take(), red, false);
             // As a sidechain key: the bus as heard (before its output delay).
             if let Some(t) = keys.tap_mut(Owner::Bus(bi as u16)) {
-                t.write(buf);
+                t.write(st);
             }
             if let Some(r) = rec.as_mut() {
-                r.write(Owner::Bus(bi as u16), buf);
+                r.write(Owner::Bus(bi as u16), st);
             }
-            if let Some(d) = b.delay.as_mut() {
-                tmp.copy_from_slice(buf);
-                d.process(tmp, buf);
+            if let Some(d) = b.delay.as_mut().filter(|d| d.channels() == ch) {
+                tmp[..nb].copy_from_slice(buf);
+                d.process(&tmp[..nb], buf);
             }
-            if let BusSink::Bridge(p) = &mut b.sink {
-                p.push(buf);
+            match &mut b.sink {
+                BusSink::Bridge(p) if ch == 2 => p.push(buf),
+                BusSink::Bridge(p) => {
+                    fold(buf, ch, &downmix_matrix(b.layout), mixdown);
+                    p.push(mixdown);
+                }
+                BusSink::Pairs(ps) => {
+                    for (p, prod) in ps.iter_mut().enumerate().take(ch / 2) {
+                        get_pair(buf, ch, p, mixdown);
+                        prod.push(mixdown);
+                    }
+                }
+                BusSink::None | BusSink::Main => {}
             }
         }
         if let Some(r) = rec.as_mut() {
@@ -790,7 +921,10 @@ impl Mixer {
         }
 
         match self.main_bus {
-            Some(i) => Some(&self.buses[i].buf[..n]),
+            Some(i) => {
+                let b = &self.buses[i];
+                Some((&b.buf[..frames * b.ch], b.ch))
+            }
             None => None,
         }
     }
@@ -855,13 +989,13 @@ mod tests {
         let mut tx = tx;
         // Down 12 dB within the first block: the key is from this block, not
         // the previous one (which would leave block one untouched).
-        let out = m.process(480).unwrap()[2 * 479];
+        let out = m.process(480).unwrap().0[2 * 479];
         let want = 0.25 * db_to_lin(-12.0);
         assert!((out - want).abs() < want * 0.01, "ducked in block one: {out} vs {want}");
         for _ in 0..10 {
             m.process(480);
         }
-        assert!((m.process(480).unwrap()[100] - want).abs() < want * 0.01);
+        assert!((m.process(480).unwrap().0[100] - want).abs() < want * 0.01);
         // Muting the microphone stops the ducking (key after mute)...
         let mic_slot = 1u16;
         let mut p = strip_scalars(&cfg.strips[1]);
@@ -870,7 +1004,7 @@ mod tests {
         for _ in 0..20 {
             m.process(480);
         }
-        assert!((m.process(480).unwrap()[100] - 0.25).abs() < 0.001, "back up after the mic is muted");
+        assert!((m.process(480).unwrap().0[100] - 0.25).abs() < 0.001, "back up after the mic is muted");
         // ...and its fader doesn't matter.
         p.mute = false;
         p.fader_db = -60.0;
@@ -878,7 +1012,7 @@ mod tests {
         for _ in 0..10 {
             m.process(480);
         }
-        assert!((m.process(480).unwrap()[100] - want).abs() < want * 0.01, "the key is before the fader");
+        assert!((m.process(480).unwrap().0[100] - want).abs() < want * 0.01, "the key is before the fader");
     }
 
     #[test]
@@ -956,7 +1090,7 @@ mod tests {
         let (mut allocs, alloc_rx) = RingBuffer::new(4);
         let (trash_tx, mut trash) = RingBuffer::new(4);
         let mut m = m.with_alloc_queues(alloc_rx, trash_tx);
-        assert!((m.process(480).unwrap()[100] - 0.25).abs() < 1e-4, "no key: untouched");
+        assert!((m.process(480).unwrap().0[100] - 0.25).abs() < 1e-4, "no key: untouched");
         // What the engine sends for SetEffectKey: a tap for the microphone
         // (slot 1), then the ducker's settings with its key.
         let index = cfg.strips[0].effects.iter().position(|e| e.id == duck).unwrap();
@@ -974,13 +1108,13 @@ mod tests {
             m.process(480);
         }
         let want = 0.25 * db_to_lin(-12.0);
-        assert!((m.process(480).unwrap()[100] - want).abs() < want * 0.01);
+        assert!((m.process(480).unwrap().0[100] - want).abs() < want * 0.01);
         // Removing the key: the tap comes back to be freed, the music comes back up.
         allocs.push(RtAlloc::KeyTap { owner: Owner::Strip(1), tap: None }).ok().unwrap();
         for _ in 0..20 {
             m.process(480);
         }
-        assert!((m.process(480).unwrap()[100] - 0.25).abs() < 0.001);
+        assert!((m.process(480).unwrap().0[100] - 0.25).abs() < 0.001);
         assert!(matches!(trash.pop(), Ok(Trash::KeyTap(_))));
     }
 
@@ -998,7 +1132,7 @@ mod tests {
         let (mut allocs, alloc_rx) = RingBuffer::new(4);
         let (trash_tx, mut trash) = RingBuffer::new(4);
         let mut m = m.with_alloc_queues(alloc_rx, trash_tx);
-        let before = m.process(64).unwrap()[10];
+        let before = m.process(64).unwrap().0[10];
         assert!((before - 0.25).abs() < 1e-4, "{before}");
         // Add a +6 dB EQ (a low shelf at 20 kHz: boosts the test DC) to the chain.
         let kept: Vec<u32> = cfg.strips[0].effects.iter().map(|e| e.id).collect();
@@ -1015,7 +1149,7 @@ mod tests {
         allocs.push(crate::rt::RtAlloc::Chain { owner: Owner::Strip(0), chain: Box::new(chain) }).ok().unwrap();
         let mut after = 0.0;
         for _ in 0..20 {
-            after = m.process(480).unwrap()[400];
+            after = m.process(480).unwrap().0[400];
         }
         assert!((after - 0.5).abs() < 0.005, "the new EQ doubles the level: {after}");
         // The old chain comes back, its kept effects moved out (none freed or copied).
@@ -1029,7 +1163,7 @@ mod tests {
     fn unrouted_strip_is_silent_but_metered() {
         let cfg = one_strip_config();
         let (mut m, _tx, meters) = setup(&cfg, [0.5, 0.5]);
-        let out = m.process(256).unwrap();
+        let out = m.process(256).unwrap().0;
         assert!(out.iter().all(|&x| x == 0.0));
         let frame = meters.take_frame();
         assert!((frame.strips[0].peak[0] - 0.5).abs() < 1e-6);
@@ -1043,7 +1177,7 @@ mod tests {
         cfg.apply(&Command::SetFader { strip: s, db: -6.0 }).unwrap();
         cfg.apply(&Command::SetBusLimiter { bus: b, on: false }).unwrap();
         let (mut m, _tx, _) = setup(&cfg, [0.5, 0.5]);
-        let out = m.process(256).unwrap();
+        let out = m.process(256).unwrap().0;
         let expect = 0.5 * db_to_lin(-6.0);
         assert!((out[0] - expect).abs() < 1e-4, "{} vs {expect}", out[0]);
     }
@@ -1057,7 +1191,7 @@ mod tests {
         m.process(256);
         cfg.apply(&Command::SetMute { strip: s, on: true }).unwrap();
         tx.push(RtMsg::Strip { slot: 0, p: strip_scalars(&cfg.strips[0]) }).unwrap();
-        let out = m.process(1024).unwrap().to_vec();
+        let out = m.process(1024).unwrap().0.to_vec();
         // First sample barely moved, last is silent, and it decreases monotonically.
         assert!(out[0] > 0.49);
         assert_eq!(*out.last().unwrap(), 0.0);
@@ -1075,7 +1209,7 @@ mod tests {
         cfg.apply(&Command::SetSolo { strip: ids[0], on: true }).unwrap();
         cfg.apply(&Command::SetBusLimiter { bus: b, on: false }).unwrap();
         let (mut m, _tx, _) = setup(&cfg, [0.25, 0.25]);
-        let out = m.process(128).unwrap();
+        let out = m.process(128).unwrap().0;
         assert!((out[0] - 0.25).abs() < 1e-6, "only the soloed strip should be heard, got {}", out[0]);
     }
 
@@ -1088,7 +1222,7 @@ mod tests {
             cfg.apply(&Command::SetRoute { strip: s, bus: b, on: true, level_db: Some(12.0) }).unwrap();
         }
         let (mut m, _tx, meters) = setup(&cfg, [0.9, 0.9]);
-        let out = m.process(512).unwrap();
+        let out = m.process(512).unwrap().0;
         assert!(out.iter().all(|x| x.abs() < 1.0));
         assert!(meters.take_frame().buses[0].gr_db < -10.0);
     }
@@ -1117,7 +1251,7 @@ mod delay_tests {
         let meters = Arc::new(MeterBank::new(&[s], &[b1, b2]));
         let mut m = Mixer::new(48_000, &cfg, vec![StripInput::Constant([0.5, 0.5])], vec![BusSink::Main, BusSink::None], rx, meters.clone());
         assert_eq!(m.delay_capacities()[0], vec![delay_capacity(48_000), 0]);
-        let out = m.process(1024).unwrap().to_vec();
+        let out = m.process(1024).unwrap().0.to_vec();
         assert_eq!(out[2 * 479], 0.0, "silent for the first 10 ms");
         assert!((out[2 * 480] - 0.5).abs() < 1e-6, "then the signal");
         // The undelayed route on bus 2 got the signal immediately.
@@ -1141,7 +1275,7 @@ mod graph_tests {
         let ins = inputs.iter().map(|v| StripInput::Constant(*v)).collect();
         let sinks = cfg.buses.iter().enumerate().map(|(i, _)| if i == 0 { BusSink::Main } else { BusSink::None }).collect();
         let mut m = Mixer::new(48_000, cfg, ins, sinks, rx, meters.clone());
-        let out = m.process(frames).unwrap().to_vec();
+        let out = m.process(frames).unwrap().0.to_vec();
         (out, meters.take_frame())
     }
 
@@ -1303,5 +1437,114 @@ mod capacity_tests {
             full * 100.0
         );
         assert!(full < 0.5, "the maximum mixer must leave headroom ({:.1} % of a core)", full * 100.0);
+    }
+}
+
+#[cfg(test)]
+mod surround_tests {
+    use super::*;
+    use rtrb::RingBuffer;
+    use tidepool_proto::model::{Command, MixerConfig, StripSource};
+    use tidepool_proto::surround::{BusLayout, SurroundPosition};
+
+    /// One strip (a constant [0.5, 0.25]) routed to A1, which is 5.1; A2 is
+    /// stereo and gets nothing unless a test sends A1 to it.
+    fn config() -> (MixerConfig, u32, u32, u32) {
+        let mut c = MixerConfig::default_layout();
+        let second = c.strips[1].id;
+        c.apply(&Command::RemoveStrip { strip: second }).unwrap();
+        let s = c.strips[0].id;
+        c.apply(&Command::SetStripSource { strip: s, source: StripSource::Input { device_id: None, channels: Default::default() } }).unwrap();
+        let (a1, a2) = (c.buses[0].id, c.buses[1].id);
+        for b in [a1, a2] {
+            c.apply(&Command::SetBusLimiter { bus: b, on: false }).unwrap();
+        }
+        c.apply(&Command::SetRoute { strip: s, bus: a1, on: true, level_db: None }).unwrap();
+        c.apply(&Command::SetBusLayout { bus: a1, layout: BusLayout::Surround51 }).unwrap();
+        (c, s, a1, a2)
+    }
+
+    /// The mixer, with bus `main` (0 or 1) as the main output.
+    fn mixer(cfg: &MixerConfig, main: usize) -> (Mixer, Arc<MeterBank>) {
+        let (_tx, rx) = RingBuffer::new(8);
+        let ids: Vec<u32> = cfg.strips.iter().map(|s| s.id).collect();
+        let bids: Vec<u32> = cfg.buses.iter().map(|b| b.id).collect();
+        let meters = Arc::new(MeterBank::new(&ids, &bids));
+        let inputs = cfg.strips.iter().map(|_| StripInput::Constant([0.5, 0.25])).collect();
+        let sinks = (0..cfg.buses.len()).map(|i| if i == main { BusSink::Main } else { BusSink::None }).collect();
+        (Mixer::new(48_000, cfg, inputs, sinks, rx, meters.clone()), meters)
+    }
+
+    fn close(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    #[test]
+    fn a_route_lands_where_its_position_says() {
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let cases: [(SurroundPosition, [f32; 6]); 5] = [
+            (SurroundPosition::Front, [0.5, 0.25, 0.0, 0.0, 0.0, 0.0]),
+            (SurroundPosition::Center, [0.0, 0.0, 0.375, 0.0, 0.0, 0.0]),
+            (SurroundPosition::Lfe, [0.0, 0.0, 0.0, 0.375, 0.0, 0.0]),
+            (SurroundPosition::Rear, [0.0, 0.0, 0.0, 0.0, 0.5, 0.25]),
+            (SurroundPosition::Wide, [0.5 * h, 0.25 * h, 0.0, 0.0, 0.5 * h, 0.25 * h]),
+        ];
+        for (pos, want) in cases {
+            let (mut c, s, a1, _) = config();
+            c.apply(&Command::SetRoutePosition { strip: s, bus: a1, position: pos }).unwrap();
+            let (mut m, _) = mixer(&c, 0);
+            let (out, ch) = m.process(64).unwrap();
+            assert_eq!(ch, 6);
+            assert!(close(&out[60..66], &want), "{pos:?}: {:?}", &out[60..66]);
+        }
+    }
+
+    #[test]
+    fn sends_fold_down_and_the_meter_reads_the_downmix() {
+        let (mut c, s, a1, a2) = config();
+        c.apply(&Command::SetRoutePosition { strip: s, bus: a1, position: SurroundPosition::Center }).unwrap();
+        c.apply(&Command::SetBusSend { from: a1, to: a2, on: true, level_db: None }).unwrap();
+        // A2 (stereo) is the main output: A1's centre arrives folded down.
+        let (mut m, meters) = mixer(&c, 1);
+        let (out, ch) = m.process(64).unwrap();
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(ch, 2);
+        assert!(close(&out[20..22], &[0.375 * h, 0.375 * h]), "{:?}", &out[20..22]);
+        // A1's meter: its downmix, the same.
+        let peak = meters.buses[0].take().peak;
+        assert!((peak[0] - 0.375 * h).abs() < 1e-4 && (peak[1] - 0.375 * h).abs() < 1e-4, "{peak:?}");
+    }
+
+    #[test]
+    fn fader_delay_and_clamp_cover_every_channel() {
+        let (mut c, s, a1, _) = config();
+        c.apply(&Command::SetRoutePosition { strip: s, bus: a1, position: SurroundPosition::Wide }).unwrap();
+        c.apply(&Command::SetBusFader { bus: a1, db: -6.0 }).unwrap();
+        c.apply(&Command::SetBusDelay { bus: a1, ms: 1.0 }).unwrap(); // 48 frames
+        let (mut m, _) = mixer(&c, 0);
+        let (out, _) = m.process(128).unwrap();
+        let g = db_to_lin(-6.0) * std::f32::consts::FRAC_1_SQRT_2;
+        assert!(out[..47 * 6].iter().all(|&x| x == 0.0), "delayed: silent first");
+        let f = &out[100 * 6..101 * 6];
+        assert!(close(f, &[0.5 * g, 0.25 * g, 0.0, 0.0, 0.5 * g, 0.25 * g]), "{f:?}");
+        // Too loud: every channel is clamped to full scale.
+        let (mut c, s, a1, _) = config();
+        c.apply(&Command::SetRoutePosition { strip: s, bus: a1, position: SurroundPosition::Rear }).unwrap();
+        c.apply(&Command::SetRoute { strip: s, bus: a1, on: true, level_db: Some(12.0) }).unwrap();
+        let (mut m, _) = mixer(&c, 0);
+        let (out, _) = m.process(64).unwrap();
+        assert!(out.iter().all(|x| x.abs() <= 1.0) && out[4] == 1.0);
+    }
+
+    #[test]
+    fn channel_pairs_go_out_and_come_back() {
+        let src: Vec<f32> = (0..3 * 6).map(|i| i as f32).collect();
+        let mut pair = vec![0.0; 3 * 2];
+        get_pair(&src, 6, 2, &mut pair);
+        assert_eq!(pair, [4.0, 5.0, 10.0, 11.0, 16.0, 17.0]);
+        let mut back = vec![0.0; 3 * 6];
+        put_pair(&mut back, 6, 2, &pair);
+        assert_eq!(&back[4..6], &[4.0, 5.0]);
+        assert!(back[..4].iter().all(|&x| x == 0.0));
     }
 }

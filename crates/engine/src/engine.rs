@@ -135,8 +135,9 @@ enum InputKey {
 #[derive(Clone, Debug, PartialEq)]
 enum OutputKey {
     Main { dev: Option<String>, map: OutputChannels, exclusive: bool },
-    Device { dev: Option<String>, map: OutputChannels, exclusive: bool },
-    Cable { cable: u32, first_channel: u16 },
+    /// `channels`: the bus's (a surround bus gets one bridge per pair).
+    Device { dev: Option<String>, map: OutputChannels, exclusive: bool, channels: usize },
+    Cable { cable: u32, first_channel: u16, channels: usize },
 }
 
 /// One strip's input stream (or a placeholder when it couldn't be opened).
@@ -461,10 +462,12 @@ impl Engine {
         // One bus per channel pair: the first one in display order wins.
         for b in &config.buses {
             if let BusOutput::Cable { cable, first_channel } = b.output {
-                let fits = ports.get(&cable).is_some_and(|p| (first_channel as usize) + 1 < p.channels);
+                // A surround bus takes several pairs, all or none.
+                let pairs: Vec<u16> = (0..b.layout.channels() as u16 / 2).map(|k| first_channel + 2 * k).collect();
+                let fits = ports.get(&cable).is_some_and(|p| first_channel as usize + b.layout.channels() <= p.channels);
                 let sig = new_sigs.entry(cable).or_default();
-                if fits && !sig.buses.iter().any(|&(_, f)| f == first_channel) {
-                    sig.buses.push((b.id, first_channel));
+                if fits && !pairs.iter().any(|f| sig.buses.iter().any(|(_, g)| g == f)) {
+                    sig.buses.extend(pairs.iter().map(|&f| (b.id, f)));
                 }
             }
         }
@@ -578,9 +581,9 @@ impl Engine {
                 BusOutput::Device { device_id, channels } => {
                     let dev = device_id.clone().or_else(|| defaults.render.clone());
                     let (map, exclusive) = (*channels, b.exclusive);
-                    Some(if is_main { OutputKey::Main { dev, map, exclusive } } else { OutputKey::Device { dev, map, exclusive } })
+                    Some(if is_main { OutputKey::Main { dev, map, exclusive } } else { OutputKey::Device { dev, map, exclusive, channels: b.layout.channels() } })
                 }
-                BusOutput::Cable { cable, first_channel } => Some(OutputKey::Cable { cable: *cable, first_channel: *first_channel }),
+                BusOutput::Cable { cable, first_channel } => Some(OutputKey::Cable { cable: *cable, first_channel: *first_channel, channels: b.layout.channels() }),
                 BusOutput::None => None,
             };
             let Some(key) = key else {
@@ -622,21 +625,24 @@ impl Engine {
                     built.sinks.push(BusSink::Main);
                     outputs.push(OutputStream { bus: b.id, key: Some(key), slot, stop: None, thread: None, bridge: None });
                 }
-                OutputKey::Device { dev, map, exclusive } => {
+                OutputKey::Device { dev, map, exclusive, channels } => {
                     let sh = self.base.for_stream();
                     let slot = sh.new_slot(status);
-                    let (prod, cons) = bridge(sr, sr as usize, margin_frames(sr), win::now_ns);
-                    let br = prod.shared().clone();
+                    // One bridge per channel pair (a stereo bus has one).
+                    let (mut prods, mut conss): (Vec<BridgeProducer>, Vec<BridgeConsumer>) = (0..channels.max(2) / 2).map(|_| bridge(sr, sr as usize, margin_frames(sr), win::now_ns)).unzip();
+                    let br = prods[0].shared().clone();
                     let (stop, name) = (sh.stop.clone(), b.name.clone());
+                    let sink = if prods.len() == 1 { BusSink::Bridge(prods.remove(0)) } else { BusSink::Pairs(prods) };
+                    let cons = std::mem::take(&mut conss);
                     let thread = spawn("tp-output", move || secondary_output_thread(sh, slot, name, dev, map, exclusive, cons));
-                    built.sinks.push(BusSink::Bridge(prod));
+                    built.sinks.push(sink);
                     outputs.push(OutputStream { bus: b.id, key: Some(key), slot, stop: Some(stop), thread: Some(thread), bridge: Some(br) });
                 }
-                OutputKey::Cable { cable, first_channel } => {
+                OutputKey::Cable { cable, first_channel, channels } => {
                     let slot = self.base.new_slot(status);
                     let cfg = config.virtual_devices.cable(cable);
                     let problem = match (ports.get(&cable), cfg) {
-                        (Some(p), Some(c)) if (first_channel as usize) + 1 >= p.channels => Some(format!("{} has {} channels", c.name, p.channels)),
+                        (Some(p), Some(c)) if first_channel as usize + channels.max(2) > p.channels => Some(format!("{} has {} channels", c.name, p.channels)),
                         (Some(_), Some(_)) if !new_sigs.get(&cable).is_some_and(|s| s.buses.iter().any(|&(id, _)| id == b.id)) => {
                             Some(format!("another bus already feeds channels {}-{} of this cable", first_channel + 1, first_channel + 2))
                         }
@@ -650,11 +656,11 @@ impl Engine {
                         continue;
                     }
                     let port = &ports[&cable];
-                    let (prod, cons) = bridge_rates(sr, port.rate, sr as usize, margin_frames(sr), win::now_ns);
-                    let br = prod.shared().clone();
+                    let (mut prods, conss): (Vec<BridgeProducer>, Vec<BridgeConsumer>) = (0..channels.max(2) / 2).map(|_| bridge_rates(sr, port.rate, sr as usize, margin_frames(sr), win::now_ns)).unzip();
+                    let br = prods[0].shared().clone();
                     let cname = cfg.map(|c| c.name.clone()).unwrap_or_default();
                     let endpoint = port.recording_endpoint().unwrap_or_default();
-                    let pair = if port.channels > 2 { format!(" ch {}-{}", first_channel + 1, first_channel + 2) } else { String::new() };
+                    let pair = if port.channels > 2 { format!(" ch {}-{}", first_channel + 1, first_channel as usize + channels.max(2)) } else { String::new() };
                     let per_ms = port.frames_per_ms();
                     let label = port.recording_label();
                     self.base.set_status(slot, |st| {
@@ -663,8 +669,10 @@ impl Engine {
                         st.device_id = endpoint;
                         st.period_frames = per_ms;
                     });
-                    cable_buses.entry(cable).or_default().push((first_channel, cons));
-                    built.sinks.push(BusSink::Bridge(prod));
+                    for (k, cons) in conss.into_iter().enumerate() {
+                        cable_buses.entry(cable).or_default().push((first_channel + 2 * k as u16, cons));
+                    }
+                    built.sinks.push(if prods.len() == 1 { BusSink::Bridge(prods.remove(0)) } else { BusSink::Pairs(prods) });
                     outputs.push(OutputStream { bus: b.id, key: Some(key), slot, stop: None, thread: None, bridge: Some(br) });
                 }
             }
@@ -819,17 +827,20 @@ impl Engine {
         // Strip -> bus pairs whose effective route must be re-sent.
         let mut pairs: Vec<(u32, u32)> = Vec::new();
         let mut sends_changed = false;
-        let mut bus_delay: Option<(u16, f32)> = None;
+        let mut bus_delay: Option<(u16, f32, usize)> = None;
         let mut chain: Option<Target> = None;
         match cmd {
-            Command::SetRouteDelay { strip, bus, .. } | Command::SetRouteOptions { strip, bus, .. } | Command::SetRoute { strip, bus, .. } => {
+            Command::SetRouteDelay { strip, bus, .. }
+            | Command::SetRouteOptions { strip, bus, .. }
+            | Command::SetRoutePosition { strip, bus, .. }
+            | Command::SetRoute { strip, bus, .. } => {
                 pairs.push((*strip, *bus));
             }
             Command::SetMixMinus { bus, .. } => pairs.extend(config.strips.iter().map(|s| (s.id, *bus))),
             Command::SetBusSend { .. } => sends_changed = true,
             Command::SetBusDelay { bus, .. } => {
                 if let (Some(slot), Some(b)) = (bus_slot(*bus), config.bus(*bus)) {
-                    bus_delay = Some((slot, b.delay_ms));
+                    bus_delay = Some((slot, b.delay_ms, b.layout.channels()));
                 }
             }
             Command::SetBusMono { bus, .. } => {
@@ -893,6 +904,7 @@ impl Engine {
                 bus: bi,
                 pre_fader: r.is_some_and(|r| r.pre_fader),
                 channels: r.map(|r| r.channels).unwrap_or_default(),
+                position: r.map(|r| r.position).unwrap_or_default(),
             });
             delays.push((si, bi, r.map(|r| r.delay_ms).unwrap_or(0.0)));
         }
@@ -915,8 +927,8 @@ impl Engine {
         for (si, bi, ms) in delays {
             self.route_delay(si, bi, ms);
         }
-        if let Some((slot, ms)) = bus_delay {
-            self.bus_delay(slot, ms);
+        if let Some((slot, ms, ch)) = bus_delay {
+            self.bus_delay(slot, ms, ch);
         }
         if let Some(t) = chain {
             self.sync_chain(config, t);
@@ -986,14 +998,14 @@ impl Engine {
     }
 
     /// Set a bus's output delay, like [`Self::route_delay`].
-    fn bus_delay(&mut self, slot: u16, ms: f32) {
+    fn bus_delay(&mut self, slot: u16, ms: f32, channels: usize) {
         let sr = self.base.sample_rate;
         let frames = delay_frames(ms, sr);
         let cap = self.bus_delay_caps.get(slot as usize).copied().unwrap_or(0);
         if cap >= frames && cap > 0 {
             let _ = self.msgs.push(RtMsg::BusDelay { slot, frames: frames as u32 });
         } else if frames > 0 {
-            let line = Box::new(DelayLine::new(delay_capacity(sr), frames, sr));
+            let line = Box::new(DelayLine::with_channels(delay_capacity(sr), frames, sr, channels));
             let cap = line.capacity();
             if self.allocs.push(RtAlloc::BusDelay { slot, line }).is_ok() {
                 if let Some(c) = self.bus_delay_caps.get_mut(slot as usize) {
@@ -1150,7 +1162,7 @@ unsafe fn run_clock_render(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, s: &
             let out = mixer.process(n);
             let d = &mut dst[done * ch..(done + n) * ch];
             match out {
-                Some(o) => stream::stereo_to_device_map(o, d, ch, map),
+                Some((o, bch)) => stream::bus_to_device(o, bch, d, ch, map),
                 None => d.fill(0.0),
             }
             stats.record(n, (win::now_ns() - t0).max(0) as u64);
@@ -1251,7 +1263,7 @@ unsafe fn run_capture(sh: &Shared, s: &stream::Stream, map: InputChannels, prod:
     Ok(())
 }
 
-fn secondary_output_thread(sh: Shared, slot: StatusSlot, name: String, dev: Option<String>, map: OutputChannels, exclusive: bool, mut cons: BridgeConsumer) {
+fn secondary_output_thread(sh: Shared, slot: StatusSlot, name: String, dev: Option<String>, map: OutputChannels, exclusive: bool, mut cons: Vec<BridgeConsumer>) {
     let _com = ComGuard::init();
     let _mmcss = MmcssGuard::pro_audio();
     match open_device(Flow::Render, dev.as_deref(), sh.sample_rate, sh.low_latency, exclusive) {
@@ -1271,13 +1283,18 @@ fn secondary_output_thread(sh: Shared, slot: StatusSlot, name: String, dev: Opti
     }
 }
 
-unsafe fn run_secondary(sh: &Shared, s: &stream::Stream, cons: &mut BridgeConsumer, map: OutputChannels) -> win::Result<()> {
+/// `cons`: one bridge per channel pair of the bus (one for a stereo bus).
+unsafe fn run_secondary(sh: &Shared, s: &stream::Stream, cons: &mut [BridgeConsumer], map: OutputChannels) -> win::Result<()> {
     let render: IAudioRenderClient = s.client.GetService()?;
     render.GetBuffer(s.buffer_frames)?;
     render.ReleaseBuffer(s.buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
     let ch = s.channels;
-    let mut stereo = vec![0.0f32; s.buffer_frames as usize * 2];
-    let mut scratch = if s.exclusive.is_some() { vec![0.0f32; s.buffer_frames as usize * ch] } else { Vec::new() };
+    // The bus's channels: two per bridge.
+    let bus_ch = 2 * cons.len().max(1);
+    let frames_max = s.buffer_frames as usize;
+    let mut stereo = vec![0.0f32; frames_max * 2];
+    let mut bus = vec![0.0f32; if bus_ch > 2 { frames_max * bus_ch } else { 0 }];
+    let mut scratch = if s.exclusive.is_some() { vec![0.0f32; frames_max * ch] } else { Vec::new() };
     s.client.Start()?;
     while !sh.stop.load(Ordering::Relaxed) {
         if !s.wait(2000) {
@@ -1288,14 +1305,31 @@ unsafe fn run_secondary(sh: &Shared, s: &stream::Stream, cons: &mut BridgeConsum
         if avail == 0 {
             continue;
         }
-        let tmp = &mut stereo[..avail * 2];
-        cons.pull(tmp);
+        let src: &[f32] = if bus_ch == 2 {
+            let tmp = &mut stereo[..avail * 2];
+            if let Some(c) = cons.first_mut() {
+                c.pull(tmp);
+            }
+            tmp
+        } else {
+            // Every pair's bridge pulls the same amount: they stay aligned.
+            let b = &mut bus[..avail * bus_ch];
+            for (p, c) in cons.iter_mut().enumerate() {
+                let tmp = &mut stereo[..avail * 2];
+                c.pull(tmp);
+                for (d, x) in b.chunks_exact_mut(bus_ch).zip(tmp.chunks_exact(2)) {
+                    d[2 * p] = x[0];
+                    d[2 * p + 1] = x[1];
+                }
+            }
+            b
+        };
         let ptr = render.GetBuffer(avail as u32)?;
         match s.exclusive {
-            None => stream::stereo_to_device_map(tmp, std::slice::from_raw_parts_mut(ptr as *mut f32, avail * ch), ch, map),
+            None => stream::bus_to_device(src, bus_ch, std::slice::from_raw_parts_mut(ptr as *mut f32, avail * ch), ch, map),
             Some(fmt) => {
                 let d = &mut scratch[..avail * ch];
-                stream::stereo_to_device_map(tmp, d, ch, map);
+                stream::bus_to_device(src, bus_ch, d, ch, map);
                 stream::write_samples(d, std::slice::from_raw_parts_mut(ptr, avail * ch * fmt.bytes()), fmt);
             }
         }
@@ -1534,7 +1568,7 @@ mod swap_tests {
             rx,
             meters.clone(),
         );
-        assert!((running.process(64).unwrap()[10] - 0.25).abs() < 1e-6);
+        assert!((running.process(64).unwrap().0[10] - 0.25).abs() < 1e-6);
 
         // Rebuilt config: a new strip C in front, strip A kept (moved), B routed too.
         let mut next = cfg.clone();
@@ -1557,7 +1591,7 @@ mod swap_tests {
         let mut port = SwapPort { rx: swap_rx, back: swap_back };
         swaps.push(Box::new(MixerSwap { mixer: new_mixer, strip_moves: vec![(0, 1)], bus_moves: vec![] })).ok().unwrap();
         port.poll(&mut running);
-        let out = running.process(64).unwrap()[10];
+        let out = running.process(64).unwrap().0[10];
         assert!((out - 0.375).abs() < 1e-5, "moved A (0.25) + new B (0.125) = {out}");
         assert!(swapped.pop().is_ok(), "the old mixer comes back to be freed off the audio thread");
     }

@@ -53,7 +53,7 @@ pub enum RtMsg {
     /// New delay (frames) for a route that already has a delay line.
     RouteDelay { strip: u16, bus: u16, frames: u32 },
     /// Pre/post-fader tap and channel mode of a route.
-    RouteOpts { strip: u16, bus: u16, pre_fader: bool, channels: RouteChannels },
+    RouteOpts { strip: u16, bus: u16, pre_fader: bool, channels: RouteChannels, position: tidepool_proto::surround::SurroundPosition },
     /// Submix send level from one bus slot to another (None = no send).
     BusSend { from: u16, to: u16, gain_db: Option<f32> },
     /// Order buses are processed in (every bus after those sending to it).

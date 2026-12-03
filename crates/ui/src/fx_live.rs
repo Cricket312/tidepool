@@ -158,7 +158,16 @@ impl App {
             return;
         };
         let frames: u32 = chain.iter().filter_map(|e| self.fx_meters.get(&e.id)).map(|m| m.latency).sum();
-        store.set_fx_chain_latency(chain_latency_text(frames, self.status.sample_rate).into());
+        // A surround bus doesn't run its (stereo) effects.
+        let surround = match self.selected {
+            Some(tidepool_proto::model::Target::Bus(id)) => cfg.bus(id).map(|b| b.layout).filter(|l| !l.is_stereo()),
+            _ => None,
+        };
+        let text = match surround {
+            Some(l) => format!("This output is {}: its effects don't run (they're stereo). Use them on its inputs, or on a stereo output.", l.label()),
+            None => chain_latency_text(frames, self.status.sample_rate),
+        };
+        store.set_fx_chain_latency(text.into());
         let Some(e) = self.fx_sel.and_then(|id| chain.iter().find(|e| e.id == id)) else { return };
         let r = readings(&e.kind, self.fx_meters.get(&e.id));
         store.set_fx_show_gr(r.show_gr);

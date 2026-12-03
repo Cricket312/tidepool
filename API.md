@@ -81,6 +81,8 @@ Buses (at most 64): `add_bus {name?, output?}`, `remove_bus`, `move_bus {bus, to
 
 Engine: `set_engine {settings: {sample_rate, low_latency, output_latency: "standard"|"low"}}`.
 
+Surround: `set_bus_layout {bus, layout: "stereo"|"quad"|"surround51"|"surround71"}` (in the config as the bus's `layout`, left out for stereo; channel order L, R, C, LFE, rear L, rear R, side L, side R, as Windows orders them; a cable output needs that many channels from its `first_channel`). `set_route_position {strip, bus, position: "front"|"center"|"lfe"|"rear"|"side"|"wide"|"all"}`: where that route lands on a surround bus (the route's `position`, left out for front; ignored on stereo buses). Meter entries of a surround bus are its stereo downmix.
+
 Exclusive mode: `set_bus_exclusive {bus, on}` (a bus playing into a device opens it in WASAPI exclusive mode: lower latency, but no other app can play through that device meanwhile). The bus's stream status then has `exclusive: "24-bit"` (the sample format the device took). If Windows won't give the device (another app plays through it, or exclusive mode is off in the device's Advanced settings), the status says so and nothing else changes.
 
 Latency compensation per bus: `set_bus_align {bus, on}` ("keep inputs in sync": routes from inputs whose effects delay less wait for the slowest). Meter frames include per-effect readings: `effects: [{id, gr_db, level_db?, active?, gain_db?, latency}]` (`latency` in frames).

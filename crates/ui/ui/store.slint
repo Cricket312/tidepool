@@ -126,6 +126,8 @@ export struct RouteRow {
     pre: bool,
     channels: int,       // 0 stereo, 1 mono, 2 left, 3 right, 4 swap
     auto: bool,          // automatic mix-minus send (no route of its own)
+    surround: bool,      // the bus is surround: `position` applies
+    position: int,       // index into route-positions
 }
 
 export struct SendRow {
@@ -390,6 +392,8 @@ export global Store {
     callback route-level(int, float);
     callback route-pre(int);
     callback route-channels(int, int);
+    in property <[string]> route-positions;
+    callback route-position(int, int);         // bus id, index
 
     // Bus routing tab: submix sends, mix-minus, output delay, mono.
     in property <[SendRow]> bus-sends;
@@ -399,6 +403,10 @@ export global Store {
     in property <string> bus-delay-text;
     in property <bool> bus-mono;
     in property <bool> bus-align;
+    in property <[string]> bus-layouts;
+    in property <int> bus-layout;
+    in property <bool> bus-surround;
+    callback bus-layout-set(int);
     in property <string> bus-route-hint;
     callback bus-send-toggle(int);
     callback bus-send-level(int, float);

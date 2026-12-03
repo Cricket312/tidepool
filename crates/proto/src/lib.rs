@@ -13,6 +13,7 @@ pub mod macros;
 pub mod model;
 pub mod presets;
 pub mod recording;
+pub mod surround;
 #[cfg(windows)]
 pub mod pipe;
 

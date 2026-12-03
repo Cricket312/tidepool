@@ -88,6 +88,25 @@ impl GainSmoother {
         self.current
     }
 
+    /// Multiply an interleaved buffer of `channels` channels by the
+    /// (possibly ramping) gain.
+    pub fn apply_interleaved(&mut self, buf: &mut [f32], channels: usize) {
+        if channels == 2 {
+            return self.apply_stereo(buf);
+        }
+        if self.is_settled() {
+            let g = self.current;
+            if g != 1.0 {
+                buf.iter_mut().for_each(|s| *s *= g);
+            }
+            return;
+        }
+        for frame in buf.chunks_exact_mut(channels.max(1)) {
+            let g = self.next();
+            frame.iter_mut().for_each(|s| *s *= g);
+        }
+    }
+
     /// Multiply an interleaved stereo buffer by the (possibly ramping) gain.
     pub fn apply_stereo(&mut self, buf: &mut [f32]) {
         if self.is_settled() {
