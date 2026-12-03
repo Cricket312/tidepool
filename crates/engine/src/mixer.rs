@@ -54,6 +54,9 @@ pub enum StripInput {
     Constant([f32; 2]),
     /// Sine test tone: phase and per-sample phase increment (radians), amplitude.
     Tone { phase: f32, inc: f32, amp: f32 },
+    /// Written by the clock thread just before each block (ASIO inputs:
+    /// same clock, no buffering). Holds MAX_BLOCK stereo frames.
+    Direct(Vec<f32>),
 }
 
 pub enum BusSink {
@@ -486,6 +489,21 @@ impl Mixer {
         }
     }
 
+    /// The clock thread's input for strip `slot` for the next block
+    /// (interleaved stereo; a `Direct` input only).
+    pub fn feed(&mut self, slot: usize, frames: &[f32]) {
+        if let Some(StripInput::Direct(b)) = self.strips.get_mut(slot).map(|s| &mut s.input) {
+            let n = frames.len().min(b.len());
+            b[..n].copy_from_slice(&frames[..n]);
+        }
+    }
+
+    /// Bus `slot`'s output of the last block (`frames` long), with its channel
+    /// count (for outputs the clock thread writes itself, like ASIO's).
+    pub fn bus_output(&self, slot: usize, frames: usize) -> Option<(&[f32], usize)> {
+        self.buses.get(slot).map(|b| (&b.buf[..frames.min(MAX_BLOCK) * b.ch], b.ch))
+    }
+
     /// Output delay-line capacity per bus (0 = no line).
     pub fn bus_delay_capacities(&self) -> Vec<usize> {
         self.buses.iter().map(|b| b.delay.as_ref().map(|d| d.capacity()).unwrap_or(0)).collect()
@@ -687,6 +705,10 @@ impl Mixer {
                         f[0] = v[0];
                         f[1] = v[1];
                     }
+                    true
+                }
+                StripInput::Direct(b) => {
+                    scratch.copy_from_slice(&b[..n]);
                     true
                 }
                 StripInput::Tone { phase, inc, amp } => {

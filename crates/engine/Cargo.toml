@@ -10,6 +10,7 @@ publish.workspace = true
 tidepool-dsp = { path = "../dsp" }
 tidepool-proto = { path = "../proto" }
 tidepool-usbip = { path = "../usbip" }
+tidepool-asio = { path = "../asio", optional = true }
 rtrb = "0.4"
 
 [target.'cfg(windows)'.dependencies]
@@ -34,3 +35,8 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_Storage_FileSystem",
 ] }
+
+[features]
+# ASIO driver support: an optional GPLv3 module. A build with this feature
+# is GPLv3 as a whole; default builds don't include it.
+asio = ["dep:tidepool-asio"]

@@ -182,6 +182,9 @@ pub struct EngineStatus {
     /// Where recordings go (the configured folder, or the default).
     #[serde(default)]
     pub record_folder: String,
+    /// ASIO: whether this build has it, the drivers installed, the running one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asio: Option<AsioStatus>,
     /// Macro buttons: lit or not, and hotkeys that couldn't be registered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<MacroStatus>,
@@ -486,4 +489,31 @@ pub struct MacroStatus {
     /// Why its hotkey doesn't work (another app has it...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct AsioStatus {
+    /// This build includes ASIO support (an optional GPLv3 module).
+    pub built: bool,
+    /// Drivers installed on this PC (names to put in the engine settings).
+    #[serde(default)]
+    pub drivers: Vec<String>,
+    /// The driver running as the engine's clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Its channel names.
+    #[serde(default)]
+    pub inputs: Vec<String>,
+    #[serde(default)]
+    pub outputs: Vec<String>,
+    #[serde(default)]
+    pub buffer_frames: u32,
+    /// Input plus output latency the driver reports, plus one buffer, ms.
+    #[serde(default)]
+    pub latency_ms: f32,
+    /// The driver's sample format ("24-bit"...).
+    #[serde(default)]
+    pub sample_format: String,
 }

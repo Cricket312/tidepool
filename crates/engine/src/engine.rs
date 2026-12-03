@@ -15,7 +15,7 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Threading::WaitForMultipleObjects;
 
-use tidepool_proto::ipc::{EngineStatus, Flow, MeterFrame, StreamStatus};
+use tidepool_proto::ipc::{AsioStatus, EngineStatus, Flow, MeterFrame, StreamStatus};
 use tidepool_proto::model::{
     BusOutput, CableTap, Command, EngineSettings, InputChannels, MixerConfig, OutputChannels, OutputLatency, StripSource, Target,
 };
@@ -138,6 +138,8 @@ enum OutputKey {
     /// `channels`: the bus's (a surround bus gets one bridge per pair).
     Device { dev: Option<String>, map: OutputChannels, exclusive: bool, channels: usize },
     Cable { cable: u32, first_channel: u16, channels: usize },
+    /// The ASIO driver as the clock (no bus has this key).
+    Asio { driver: String, buffer: Option<u32> },
 }
 
 /// One strip's input stream (or a placeholder when it couldn't be opened).
@@ -249,6 +251,8 @@ pub struct Engine {
     swapped: Consumer<Box<MixerSwap>>,
     ports: HashMap<u32, Arc<CablePort>>,
     port_sigs: HashMap<u32, PortSig>,
+    /// ASIO: what this build has and what the driver reports.
+    asio: Arc<Mutex<Option<AsioStatus>>>,
 }
 
 /// Latency compensation per [strip][bus], frames, for strips whose effects
@@ -278,6 +282,29 @@ struct Built {
     strip_moves: Vec<(usize, usize)>,
     bus_moves: Vec<(usize, usize)>,
     main: Option<(Option<String>, String, StatusSlot, OutputChannels, bool)>,
+    /// Strips taking ASIO inputs and buses playing into ASIO outputs, by slot.
+    asio_inputs: Vec<(usize, InputChannels)>,
+    asio_outputs: Vec<(usize, OutputChannels)>,
+}
+
+/// What runs the clock thread.
+enum ClockMain {
+    /// No device: a timer.
+    None,
+    /// The main output device: id, bus name, status slot, channels, exclusive.
+    Wasapi(Option<String>, String, StatusSlot, OutputChannels, bool),
+    /// An ASIO driver.
+    #[cfg_attr(not(feature = "asio"), allow(dead_code))]
+    Asio(AsioPlan),
+}
+
+#[cfg_attr(not(feature = "asio"), allow(dead_code))]
+struct AsioPlan {
+    settings: tidepool_proto::model::AsioSettings,
+    slot: StatusSlot,
+    inputs: Vec<(usize, InputChannels)>,
+    outputs: Vec<(usize, OutputChannels)>,
+    status: Arc<Mutex<Option<AsioStatus>>>,
 }
 
 impl Engine {
@@ -332,11 +359,19 @@ impl Engine {
             swapped,
             ports: HashMap::new(),
             port_sigs: HashMap::new(),
+            asio: Arc::new(Mutex::new(asio_status_at_start(config))),
         };
         let built = e.build(config, ports, defaults);
         let mixer = e.make_mixer(config, built.inputs, built.sinks);
         let (sh, st, port) = (e.base.clone(), e.stats.clone(), SwapPort { rx: swap_rx, back: swap_back });
-        let main = built.main;
+        let main = match (&config.engine.asio, built.main) {
+            (Some(settings), _) => {
+                let slot = e.base.new_slot(StreamStatus { name: format!("ASIO: {}", settings.driver), clock_master: true, ..Default::default() });
+                ClockMain::Asio(AsioPlan { settings: settings.clone(), slot, inputs: built.asio_inputs, outputs: built.asio_outputs, status: e.asio.clone() })
+            }
+            (None, Some((dev, name, slot, map, exclusive))) => ClockMain::Wasapi(dev, name, slot, map, exclusive),
+            (None, None) => ClockMain::None,
+        };
         e.clock = Some(spawn("tp-clock", move || clock_thread(sh, st, mixer, main, port)));
         e
     }
@@ -349,6 +384,11 @@ impl Engine {
         self.collect_garbage();
         let defaults = &Self::resolve_defaults(defaults);
         if config.engine != self.settings || Self::main_key(config, defaults) != self.main_key {
+            return false;
+        }
+        // An ASIO clock takes its routing when it starts: any structural
+        // change restarts it.
+        if config.engine.asio.is_some() {
             return false;
         }
         if let Some((_, _)) = &self.main_key {
@@ -380,6 +420,9 @@ impl Engine {
     }
 
     fn main_key(config: &MixerConfig, defaults: &DefaultOverride) -> Option<(u32, OutputKey)> {
+        if let Some(a) = &config.engine.asio {
+            return Some((u32::MAX, OutputKey::Asio { driver: a.driver.clone(), buffer: a.buffer_frames }));
+        }
         config.buses.iter().find_map(|b| match &b.output {
             BusOutput::Device { device_id, channels } => {
                 Some((b.id, OutputKey::Main { dev: device_id.clone().or_else(|| defaults.render.clone()), map: *channels, exclusive: b.exclusive }))
@@ -428,6 +471,7 @@ impl Engine {
 
     fn input_key(s: &tidepool_proto::model::StripConfig, config: &MixerConfig, ports: &HashMap<u32, Arc<CablePort>>, defaults: &DefaultOverride) -> Option<InputKey> {
         match &s.source {
+            StripSource::Asio { .. } => None,
             StripSource::Input { device_id, channels } => {
                 Some(InputKey::Device { dev: device_id.clone().or_else(|| defaults.capture.clone()), channels: *channels })
             }
@@ -478,7 +522,8 @@ impl Engine {
         let mut cable_strips: HashMap<u32, Vec<(BridgeProducer, InputChannels)>> = HashMap::new();
         let mut cable_buses: HashMap<u32, Vec<(u16, BridgeConsumer)>> = HashMap::new();
 
-        let mut built = Built { inputs: Vec::new(), sinks: Vec::new(), strip_moves: Vec::new(), bus_moves: Vec::new(), main: None };
+        let mut built = Built { inputs: Vec::new(), sinks: Vec::new(), strip_moves: Vec::new(), bus_moves: Vec::new(), main: None, asio_inputs: Vec::new(), asio_outputs: Vec::new() };
+        let asio_on = cfg!(feature = "asio") && config.engine.asio.is_some();
         let mut inputs = Vec::new();
         for (ni, s) in config.strips.iter().enumerate() {
             let key = Self::input_key(s, config, ports, defaults);
@@ -490,6 +535,10 @@ impl Engine {
                         inc: std::f32::consts::TAU * freq.clamp(10.0, sr as f32 / 2.0 - 1.0) / sr as f32,
                         amp: tidepool_dsp::db_to_lin(level_db.clamp(-80.0, 0.0)),
                     },
+                    StripSource::Asio { channels } if asio_on => {
+                        built.asio_inputs.push((ni, *channels));
+                        StripInput::Direct(vec![0.0; MAX_BLOCK * 2])
+                    }
                     _ => StripInput::None,
                 });
                 continue;
@@ -584,6 +633,12 @@ impl Engine {
                     Some(if is_main { OutputKey::Main { dev, map, exclusive } } else { OutputKey::Device { dev, map, exclusive, channels: b.layout.channels() } })
                 }
                 BusOutput::Cable { cable, first_channel } => Some(OutputKey::Cable { cable: *cable, first_channel: *first_channel, channels: b.layout.channels() }),
+                BusOutput::Asio { channels } => {
+                    if asio_on {
+                        built.asio_outputs.push((ni, *channels));
+                    }
+                    None
+                }
                 BusOutput::None => None,
             };
             let Some(key) = key else {
@@ -619,6 +674,7 @@ impl Engine {
             }
             let status = StreamStatus { name: b.name.clone(), clock_master: is_main, ..Default::default() };
             match key.clone() {
+                OutputKey::Asio { .. } => continue, // never a bus's key
                 OutputKey::Main { dev, map, exclusive } => {
                     let slot = self.base.new_slot(status);
                     built.main = Some((dev, b.name.clone(), slot, map, exclusive));
@@ -1041,6 +1097,7 @@ impl Engine {
             sample_rate: self.base.sample_rate,
             inputs: self.inputs.iter().map(|s| entry(s.slot, &s.bridge)).collect(),
             outputs: self.outputs.iter().map(|s| entry(s.slot, &s.bridge)).collect(),
+            asio: self.asio.lock().ok().and_then(|a| a.clone()),
             ..Default::default()
         }
     }
@@ -1098,10 +1155,19 @@ fn report_open(sh: &Shared, slot: StatusSlot, s: &stream::Stream, name: &str, de
 }
 
 /// Main clock: runs the mixer from the main output device's event.
-fn clock_thread(sh: Shared, stats: Arc<RtStats>, mut mixer: Mixer, main: Option<(Option<String>, String, StatusSlot, OutputChannels, bool)>, mut port: SwapPort) {
+fn clock_thread(sh: Shared, stats: Arc<RtStats>, mut mixer: Mixer, main: ClockMain, mut port: SwapPort) {
+    #[cfg(feature = "asio")]
+    if let ClockMain::Asio(plan) = &main {
+        // ASIO drivers expect an apartment-threaded COM thread.
+        let _com = ComGuard::init_sta();
+        let _mmcss = MmcssGuard::pro_audio();
+        run_asio(&sh, &stats, &mut mixer, plan);
+        run_clockless(&sh, &stats, &mut mixer, &mut port);
+        return;
+    }
     let _com = ComGuard::init();
     let _mmcss = MmcssGuard::pro_audio();
-    if let Some((dev, name, slot, map, exclusive)) = main {
+    if let ClockMain::Wasapi(dev, name, slot, map, exclusive) = main {
         match open_device(Flow::Render, dev.as_deref(), sh.sample_rate, sh.low_latency, exclusive) {
             Ok((s, dev_name, dev_id)) => {
                 report_open(&sh, slot, &s, &dev_name, &dev_id);
@@ -1194,6 +1260,143 @@ fn run_clockless(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, port: &mut Swa
             pending -= n;
         }
     }
+}
+
+/// What the status says about ASIO when the engine starts: whether this
+/// build has it, and the drivers installed.
+fn asio_status_at_start(config: &MixerConfig) -> Option<AsioStatus> {
+    #[cfg(feature = "asio")]
+    {
+        let _ = config;
+        let drivers = tidepool_asio::list_drivers(asio_test_driver()).into_iter().map(|d| d.name).collect();
+        Some(AsioStatus { built: true, drivers, ..Default::default() })
+    }
+    #[cfg(not(feature = "asio"))]
+    {
+        let error = config.engine.asio.as_ref().map(|_| "this build of Tidepool has no ASIO support (it's an optional GPLv3 module)".to_string());
+        Some(AsioStatus { built: false, error, ..Default::default() })
+    }
+}
+
+/// The built-in test driver is listed when TIDEPOOL_TEST_ASIO is set.
+#[cfg(feature = "asio")]
+fn asio_test_driver() -> bool {
+    std::env::var_os("TIDEPOOL_TEST_ASIO").is_some()
+}
+
+/// The ASIO driver as the clock: each buffer switch, its inputs go straight
+/// into the strips that take them, the mixer runs one buffer, and the buses
+/// that play into its outputs are written back before the next switch.
+#[cfg(feature = "asio")]
+fn run_asio(sh: &Shared, stats: &RtStats, mixer: &mut Mixer, plan: &AsioPlan) {
+    let name = format!("ASIO: {}", plan.settings.driver);
+    let set = |f: &dyn Fn(&mut AsioStatus)| {
+        if let Ok(mut g) = plan.status.lock() {
+            f(g.get_or_insert_with(|| AsioStatus { built: true, ..Default::default() }));
+        }
+    };
+    let fail = |msg: String| {
+        set(&|s| {
+            s.running = None;
+            s.error = Some(msg.clone());
+        });
+        sh.fail(plan.slot, &name, msg.clone());
+    };
+    let Some(entry) = tidepool_asio::list_drivers(asio_test_driver()).into_iter().find(|d| d.name == plan.settings.driver) else {
+        return fail(format!("the ASIO driver \"{}\" isn't installed", plan.settings.driver));
+    };
+    let mut d = match tidepool_asio::load(&entry) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let sr = sh.sample_rate as f64;
+    if (d.sample_rate() - sr).abs() > 0.5 {
+        if let Err(e) = d.set_sample_rate(sr) {
+            return fail(e);
+        }
+    }
+    let (min, max, preferred, _) = d.buffer_sizes();
+    let want = plan.settings.buffer_frames.map(|b| b as usize).unwrap_or(preferred);
+    let frames = want.clamp(min.max(16), max.max(min).max(16)).min(MAX_BLOCK);
+    let (n_in, n_out) = d.channels();
+    let (n_in, n_out) = (n_in.min(32), n_out.min(32));
+    let ins: Vec<usize> = (0..n_in).collect();
+    let outs: Vec<usize> = (0..n_out).collect();
+    if let Err(e) = d.create_buffers(&ins, &outs, frames) {
+        return fail(e);
+    }
+    let in_names: Vec<String> = ins.iter().map(|&c| d.channel_info(c, true).name).collect();
+    let out_names: Vec<String> = outs.iter().map(|&c| d.channel_info(c, false).name).collect();
+    let format = outs.first().map(|&c| d.channel_info(c, false)).or_else(|| ins.first().map(|&c| d.channel_info(c, true))).and_then(|i| i.sample_type).map(|t| t.label()).unwrap_or("");
+    if let Err(e) = d.start() {
+        return fail(e);
+    }
+    let (li, lo) = d.latencies();
+    let latency_ms = (li + lo + frames) as f32 * 1000.0 / sh.sample_rate as f32;
+    set(&|s| {
+        s.running = Some(d.name());
+        s.error = None;
+        s.inputs = in_names.clone();
+        s.outputs = out_names.clone();
+        s.buffer_frames = frames as u32;
+        s.latency_ms = latency_ms;
+        s.sample_format = format.to_string();
+    });
+    sh.set_status(plan.slot, |st| {
+        st.ok = true;
+        st.error = None;
+        st.period_frames = frames as u32;
+        st.latency_ms = latency_ms;
+    });
+    // All sized up front: nothing allocates in the loop.
+    let mut planar = vec![0.0f32; frames * n_in.max(1)];
+    let mut frame = vec![0.0f32; n_in.max(1)];
+    let mut stereo = vec![0.0f32; frames * 2];
+    let mut out_mix = vec![0.0f32; frames * n_out.max(1)];
+    let mut one = vec![0.0f32; frames * n_out.max(1)];
+    while !sh.stop.load(Ordering::Relaxed) {
+        let Some(half) = d.wait(2000) else {
+            if !sh.stop.load(Ordering::Relaxed) {
+                fail(if d.reset_requested() { "the ASIO driver asked to restart (its settings changed)".into() } else { "the ASIO driver stopped responding".into() });
+            }
+            break;
+        };
+        let t0 = win::now_ns();
+        for k in 0..n_in {
+            d.read(k, half, &mut planar[k * frames..(k + 1) * frames], 1, 0);
+        }
+        if n_in > 0 {
+            for &(slot, map) in &plan.inputs {
+                for i in 0..frames {
+                    for k in 0..n_in {
+                        frame[k] = planar[k * frames + i];
+                    }
+                    stream::map_to_stereo(&frame[..n_in], n_in, map, &mut stereo[2 * i..2 * i + 2]);
+                }
+                mixer.feed(slot, &stereo);
+            }
+        }
+        mixer.process(frames);
+        if n_out > 0 {
+            out_mix.fill(0.0);
+            for &(slot, map) in &plan.outputs {
+                if let Some((o, bch)) = mixer.bus_output(slot, frames) {
+                    let dst = &mut one[..frames * n_out];
+                    stream::bus_to_device(o, bch, dst, n_out, map);
+                    for (a, b) in out_mix.iter_mut().zip(dst.iter()) {
+                        *a += *b;
+                    }
+                }
+            }
+            for k in 0..n_out {
+                d.write(n_in + k, half, &out_mix, n_out, k);
+            }
+        }
+        d.output_ready();
+        stats.record(frames, (win::now_ns() - t0).max(0) as u64);
+    }
+    d.stop();
+    set(&|s| s.running = None);
 }
 
 fn capture_thread(
@@ -1796,5 +1999,54 @@ mod rate_tests {
         assert!(c3.iter().zip(&c4).all(|(a, b)| (a + b).abs() < 1e-4), "and ch 6 (inverted) on ch 4");
         assert!((peak(&c7) - 0.1).abs() < 0.01, "-20 dB tone on ch 7");
         assert!(worst(&c3, 1000.0) < -45.0 && worst(&c7, 500.0) < -45.0, "clean in every 5 ms window");
+    }
+}
+
+#[cfg(all(test, feature = "asio"))]
+mod asio_tests {
+    use super::*;
+    use tidepool_asio::mock;
+    use tidepool_proto::model::{AsioSettings, Command};
+
+    /// The test ASIO driver clocks the engine: a strip takes its inputs, a
+    /// bus plays into its outputs, and the driver checks that every sample
+    /// came back (one buffer later) through the mixer. Nothing else is
+    /// opened: no Windows device, no installed driver.
+    #[test]
+    fn the_asio_driver_clocks_the_engine() {
+        std::env::set_var("TIDEPOOL_TEST_ASIO", "only");
+        let mut c = MixerConfig::default_layout();
+        let second = c.strips[1].id;
+        c.apply(&Command::RemoveStrip { strip: second }).unwrap();
+        let s = c.strips[0].id;
+        let (a1, a2) = (c.buses[0].id, c.buses[1].id);
+        c.apply(&Command::SetStripSource { strip: s, source: StripSource::Asio { channels: InputChannels::Auto } }).unwrap();
+        c.apply(&Command::SetBusOutput { bus: a1, output: BusOutput::Asio { channels: OutputChannels::Auto } }).unwrap();
+        c.apply(&Command::SetBusOutput { bus: a2, output: BusOutput::None }).unwrap();
+        c.apply(&Command::SetBusLimiter { bus: a1, on: false }).unwrap();
+        c.apply(&Command::SetRoute { strip: s, bus: a1, on: true, level_db: None }).unwrap();
+        c.engine.asio = Some(AsioSettings { driver: mock::NAME.into(), buffer_frames: None });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut e = Engine::start(&c, tx, &HashMap::new(), &DefaultOverride::default());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while mock::results().0 < 60 && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let st = e.status().asio.unwrap();
+        assert!(st.built);
+        assert_eq!(st.running.as_deref(), Some(mock::NAME), "{st:?}");
+        assert_eq!((st.inputs.as_slice(), st.buffer_frames, st.sample_format.as_str()), (&["In 1".to_string(), "In 2".to_string()][..], 128, "32-bit"));
+        let (played, errors) = mock::results();
+        assert!(played >= 60, "{played} buffers");
+        assert_eq!(errors, 0, "every sample came back exactly");
+        e.stop();
+        // A driver that isn't installed: the status says so.
+        c.engine.asio = Some(AsioSettings { driver: "Nope".into(), buffer_frames: None });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut e = Engine::start(&c, tx, &HashMap::new(), &DefaultOverride::default());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let st = e.status().asio.unwrap();
+        assert!(st.error.unwrap().contains("isn't installed"));
+        e.stop();
     }
 }

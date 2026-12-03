@@ -176,6 +176,9 @@ pub fn connect(store: &Store) {
     });
     store.on_bus_channels(|id, idx| {
         with_app(|a| {
+            if a.asio_bus_channels(id as u32, idx) {
+                return;
+            }
             let Some(BusOutput::Device { device_id, channels }) = a.config.as_ref().and_then(|c| c.bus(id as u32)).map(|b| b.output.clone()) else { return };
             let n = a.device_channels_for(Flow::Render, device_id.as_deref());
             match output_choices(n).get(idx.max(0) as usize) {

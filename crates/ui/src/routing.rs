@@ -552,6 +552,7 @@ fn output_key(o: &BusOutput) -> String {
         BusOutput::Device { device_id: Some(id), .. } => format!("o:dev:{id}"),
         BusOutput::Cable { cable, first_channel } => format!("o:cable:{cable}:{first_channel}"),
         BusOutput::None => "o:none".into(),
+        BusOutput::Asio { .. } => "o:asio".into(),
     }
 }
 

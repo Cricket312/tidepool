@@ -392,6 +392,21 @@ export component AudioPage inherits VerticalLayout {
                         Dropdown { width: 160px; items: ["Standard", "Low"]; current: Store.output-latency; selected(i) => { Store.output-latency-selected(i); } }
                     }
                     HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "ASIO driver"; color: Theme.text; font-size: Theme.f-lg; }
+                            Text { text: Store.asio-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        if Store.asio-built : VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            Dropdown { width: 200px; items: Store.asio-items; current: Store.asio-current; selected(i) => { Store.asio-selected(i); } }
+                            if Store.asio-current > 0 : Dropdown { width: 200px; items: Store.asio-buffer-items; current: Store.asio-buffer-current; selected(i) => { Store.asio-buffer-selected(i); } }
+                        }
+                    }
+                    HorizontalLayout {
                         alignment: start;
                         GhostButton { label: "Restart audio engine"; clicked => { Store.restart-audio(); } }
                     }
@@ -586,7 +601,7 @@ export component SettingsPage inherits VerticalLayout {
                         font-size: Theme.f-xs;
                         wrap: word-wrap;
                     }
-                    Text { text: "VST is a registered trademark of Steinberg Media Technologies GmbH."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                    Text { text: "VST is a registered trademark, and ASIO a trademark and software, of Steinberg Media Technologies GmbH. ASIO support is an optional module under the GPLv3: builds that include it are GPLv3 as a whole."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
                 }
             }
         }

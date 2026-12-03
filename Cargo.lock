@@ -4213,6 +4213,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidepool-asio"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "tidepool-dsp"
 version = "0.1.0"
 dependencies = [
@@ -4226,6 +4233,7 @@ name = "tidepool-engine"
 version = "0.1.0"
 dependencies = [
  "rtrb",
+ "tidepool-asio",
  "tidepool-dsp",
  "tidepool-plugipc",
  "tidepool-proto",

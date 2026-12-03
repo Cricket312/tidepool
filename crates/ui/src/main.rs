@@ -10,6 +10,7 @@ mod prefs;
 mod effects;
 mod fx_live;
 mod files;
+mod asio_ui;
 mod channels_ui;
 mod macros_ui;
 mod plugins_ui;
@@ -29,7 +30,7 @@ use tidepool_dsp::{EqBand, FilterKind};
 use tidepool_proto::surround::{BusLayout, SurroundPosition};
 use tidepool_proto::ipc::{DeviceInfo, EngineStats, EngineStatus, Event, Flow, PermissionKind, Request, SessionInfo};
 use tidepool_proto::model::{
-    BusOutput, CableModel, CableTap, Command, CompConfig, EngineSettings, GateConfig, InputChannels, MixerConfig, OutputLatency,
+    BusOutput, CableModel, CableTap, Command, CompConfig, EngineSettings, GateConfig, InputChannels, MixerConfig, OutputChannels, OutputLatency,
     MixMinus, Permission, StripSource, Target, CABLE_CHANNELS, CABLE_RATES, MAX_BUS_DELAY_MS, MAX_CABLES, MAX_ROUTE_DELAY_MS,
 };
 
@@ -116,6 +117,8 @@ enum StripSourceChoice {
     /// Cable id and the first channel of the pair (0 = channels 1-2).
     Cable(u32, u16),
     App(String),
+    /// The engine's ASIO driver's inputs.
+    Asio,
 }
 
 enum OutputChoice {
@@ -123,6 +126,7 @@ enum OutputChoice {
     Default,
     Device(String),
     Cable(u32, u16),
+    Asio,
 }
 
 impl App {
@@ -147,6 +151,7 @@ impl App {
     /// for status updates, which arrive several times a second.)
     fn config_changed(&mut self) {
         self.refresh_presets();
+        self.refresh_asio();
         self.refresh_plugins_ui();
         self.refresh_macros();
         self.refresh_record();
@@ -381,6 +386,9 @@ impl App {
         for a in apps {
             v.push((format!("App · {a} (captured from the app itself)"), StripSourceChoice::App(a)));
         }
+        if let Some(a) = self.config.as_ref().and_then(|c| c.engine.asio.as_ref()) {
+            v.push((format!("ASIO · {} inputs", a.driver), StripSourceChoice::Asio));
+        }
         v
     }
 
@@ -397,6 +405,9 @@ impl App {
                 for first in (0..c.channels).step_by(2) {
                     v.push((format!("Cable · {}{} (what apps record from it)", c.name, view::pair_label(first, c.channels)), OutputChoice::Cable(c.id, first)));
                 }
+            }
+            if let Some(a) = &cfg.engine.asio {
+                v.push((format!("ASIO · {} outputs", a.driver), OutputChoice::Asio));
             }
         }
         v
@@ -446,8 +457,13 @@ impl App {
                         None,
                         None,
                     ),
+                    StripSource::Asio { channels } => (inputs.iter().position(|(_, c)| matches!(c, StripSourceChoice::Asio)).unwrap_or(0) as i32, Some(*channels), None),
                 };
-                let choices = if chans.is_some() { channels_ui::input_choices(self.device_channels(dev_id)) } else { Vec::new() };
+                let choices: Vec<(String, Option<InputChannels>)> = match (&s.source, chans.is_some()) {
+                    (StripSource::Asio { .. }, _) => asio_ui::input_choices(self.asio_channels(true)).into_iter().map(|(l, c)| (l, Some(c))).collect(),
+                    (_, true) => channels_ui::input_choices(self.device_channels(dev_id)),
+                    _ => Vec::new(),
+                };
                 let ch_current = chans.map(|c| channels_ui::index_of(&choices, &c)).unwrap_or(-1);
                 // The engine reports a stream status for device, cable and app inputs, in strip order.
                 let has_stream = matches!(s.source, StripSource::Input { .. } | StripSource::Cable { .. } | StripSource::App { .. });
@@ -483,9 +499,15 @@ impl App {
                     BusOutput::Cable { cable, first_channel } => {
                         outputs.iter().position(|(_, o)| matches!(o, OutputChoice::Cable(x, f) if x == cable && f == first_channel)).unwrap_or(0) as i32
                     }
+                    BusOutput::Asio { .. } => outputs.iter().position(|(_, o)| matches!(o, OutputChoice::Asio)).unwrap_or(0) as i32,
                 };
                 let st = if matches!(b.output, BusOutput::None) { None } else { out_status.next() };
                 let (ch_items, ch_current) = match &b.output {
+                    BusOutput::Asio { channels } => {
+                        let choices = asio_ui::output_choices(self.asio_channels(false));
+                        let cur = choices.iter().position(|(_, c)| c == channels).map_or(0, |i| i as i32);
+                        (choices.into_iter().map(|(n, _)| SharedString::from(n)).collect::<Vec<_>>(), cur)
+                    }
                     BusOutput::Device { device_id, channels } => {
                         let choices = channels_ui::output_choices(self.device_channels_for(Flow::Render, device_id.as_deref()));
                         let cur = channels_ui::index_of(&choices, channels);
@@ -715,6 +737,7 @@ impl App {
             }
             Event::Status { status } => {
                 self.status = status;
+                self.refresh_asio();
                 self.refresh_macros();
                 if self.demo {
                     self.status.plugins = plugins_ui::demo_statuses(self.config.as_ref());
@@ -1332,12 +1355,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 StripSourceChoice::Device(d) => StripSource::Input { device_id: Some(d.clone()), channels },
                 StripSourceChoice::Cable(c, f) => StripSource::Cable { cable: *c, channels: view::pair_channels(*f) },
                 StripSourceChoice::App(p) => StripSource::App { process: p.clone() },
+                StripSourceChoice::Asio => StripSource::Asio { channels: InputChannels::Auto },
             };
             a.cmd(Command::SetStripSource { strip: id as u32, source });
         });
     });
     store.on_strip_channels(|id, idx| {
         with_app(|a| {
+            if a.asio_strip_channels(id as u32, idx) {
+                return;
+            }
             let Some(StripSource::Input { device_id, .. }) = a.strip(id).map(|s| s.source.clone()) else { return };
             let n = a.device_channels(device_id.as_deref());
             let current = match a.strip(id).map(|s| &s.source) {
@@ -1376,6 +1403,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     OutputChoice::Default => BusOutput::device(None),
                     OutputChoice::Device(d) => BusOutput::device(Some(d.clone())),
                     OutputChoice::Cable(c, f) => BusOutput::Cable { cable: *c, first_channel: *f },
+                    OutputChoice::Asio => BusOutput::Asio { channels: OutputChannels::Auto },
                 };
                 a.cmd(Command::SetBusOutput { bus: id as u32, output });
             }
@@ -1624,6 +1652,7 @@ fn main() -> Result<(), slint::PlatformError> {
     plugins_ui::connect(&store);
     macros_ui::connect(&store);
     channels_ui::connect(&store);
+    asio_ui::connect(&store);
     fx_live::connect(&store);
     record_ui::connect(&store);
     store.on_page_changed(|p| {

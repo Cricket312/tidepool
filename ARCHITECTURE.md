@@ -170,6 +170,12 @@ A plugin effect (`EffectKind::Plugin`: the .vst3 path, the effect's class id, it
 - **Stereo views**: meters, sidechain keys and the recorder take the stereo downmix (`downmix_matrix`, ITU-style: centre and surrounds at −3 dB, LFE left out).
 - **Outputs**: `Mixer::process` returns the main bus with its channel count; `bus_to_device` writes it to the device's first channels (or folds it to stereo for a device with fewer). Secondary devices and cables get one stereo bridge per channel pair (`BusSink::Pairs`); every bridge sees the same pushes and pulls, so their drift correction stays identical and the channels stay sample-aligned.
 
+### ASIO (optional module)
+
+`crates/asio` (GPLv3) is compiled in only with the engine's `asio` feature (`tidepool-engined --features asio`); without it, ASIO settings and sources are kept but report that the build lacks them. The crate defines the ASIO driver interface (IASIO's vtable and structs) itself, so no SDK files are needed. A driver is created with `CoCreateInstance` (its class id doubles as the interface id, as ASIO requires) on an apartment-threaded clock thread.
+
+With `EngineSettings::asio` set, the clock thread runs from the driver: `create_buffers` asks for double buffers on every input and output (up to 32 each) and installs callbacks. ASIO callbacks carry no context, so they reach one process-wide `Signal` (one driver at a time, as with every ASIO host): `bufferSwitch(index)` stores the index and sets an event. The clock thread waits for it, reads the half that's ready for each input (converted to floats by sample type), feeds the strips that take ASIO inputs straight into the mixer (`StripInput::Direct`, no bridge), runs the mixer for one buffer, mixes the buses that play into ASIO outputs into the driver's channels (`bus_to_device`), writes that half and calls `outputReady`: all within one buffer period. Windows devices are secondary then, bridged as usual. A reset request from the driver, or no switch within 2 s, ends the clock and reports the stream as failed, so the server restarts the engine; any structural change in ASIO mode also restarts it (the routing is fixed when the clock starts).
+
 ## Recording
 
 Settings are config (`MixerConfig::recording`: tracks, folder, format); starting and stopping are requests, so a recording is never "restored" by loading a config.

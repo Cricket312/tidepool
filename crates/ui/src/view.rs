@@ -95,6 +95,7 @@ pub fn source_label(s: &StripConfig, cfg: &MixerConfig, devices: &[DeviceInfo]) 
         StripSource::Tone { freq, level_db } => format!("Test tone · {freq:.0} Hz, {level_db:.0} dB"),
         StripSource::Input { device_id, channels } => format!("{}{}", device_name(devices, Flow::Capture, device_id.as_deref()), channels_suffix(*channels)),
         StripSource::App { process } => format!("App · {process}"),
+        StripSource::Asio { channels } => format!("ASIO{}", channels_suffix(*channels)),
         StripSource::Cable { cable, channels } => {
             let c = cfg.virtual_devices.cable(*cable);
             let pair = c.map(|c| pair_label(cable_pair(*channels), c.channels)).unwrap_or_default();
@@ -107,6 +108,7 @@ pub fn source_label(s: &StripConfig, cfg: &MixerConfig, devices: &[DeviceInfo]) 
 pub fn output_label(b: &BusConfig, cfg: &MixerConfig, devices: &[DeviceInfo]) -> String {
     match &b.output {
         BusOutput::None => "No device".to_string(),
+        BusOutput::Asio { .. } => cfg.engine.asio.as_ref().map_or("ASIO (none chosen)".to_string(), |a| format!("ASIO · {}", a.driver)),
         BusOutput::Device { device_id, .. } => device_name(devices, Flow::Render, device_id.as_deref()),
         BusOutput::Cable { cable, first_channel } => {
             let c = cfg.virtual_devices.cable(*cable);

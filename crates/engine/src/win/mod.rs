@@ -32,6 +32,13 @@ impl ComGuard {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
         Ok(Self(()))
     }
+
+    /// Apartment-threaded (what ASIO drivers expect).
+    #[cfg_attr(not(feature = "asio"), allow(dead_code))]
+    pub fn init_sta() -> Result<Self> {
+        unsafe { CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).ok()? };
+        Ok(Self(()))
+    }
 }
 
 impl Drop for ComGuard {

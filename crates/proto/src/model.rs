@@ -108,6 +108,12 @@ pub enum StripSource {
     },
     /// A built-in sine generator for testing routing and outputs.
     Tone { freq: f32, level_db: f32 },
+    /// Inputs of the ASIO driver chosen in the engine settings (`channels`
+    /// counts its input channels from 0). Needs a build with ASIO support.
+    Asio {
+        #[serde(default)]
+        channels: InputChannels,
+    },
     /// What Windows apps play into one of Tidepool's virtual cables.
     /// `channels` picks from a multichannel cable (Auto: channels 1-2).
     Cable {
@@ -177,6 +183,12 @@ pub enum BusOutput {
     /// playback device.
     Device {
         device_id: Option<String>,
+        #[serde(default, skip_serializing_if = "is_auto_out")]
+        channels: OutputChannels,
+    },
+    /// Outputs of the engine's ASIO driver (`channels` counts its output
+    /// channels; Auto: outputs 1-2).
+    Asio {
         #[serde(default, skip_serializing_if = "is_auto_out")]
         channels: OutputChannels,
     },
@@ -677,6 +689,20 @@ pub struct EngineSettings {
     pub low_latency: bool,
     /// How much audio the output devices keep queued.
     pub output_latency: OutputLatency,
+    /// Run the engine from an ASIO driver (it becomes the clock; Windows
+    /// devices are then bridged to it). Needs a build with ASIO support.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asio: Option<AsioSettings>,
+}
+
+/// Which ASIO driver, and its buffer size.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct AsioSettings {
+    /// The driver's name, as Windows lists it.
+    pub driver: String,
+    /// Frames per buffer (None: the driver's preferred size).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_frames: Option<u32>,
 }
 
 /// Output queue policy (see ARCHITECTURE.md, "Output queue").
@@ -696,7 +722,7 @@ pub enum OutputLatency {
 
 impl Default for EngineSettings {
     fn default() -> Self {
-        Self { sample_rate: 48_000, low_latency: true, output_latency: OutputLatency::Low }
+        Self { sample_rate: 48_000, low_latency: true, output_latency: OutputLatency::Low, asio: None }
     }
 }
 

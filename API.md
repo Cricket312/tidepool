@@ -79,7 +79,7 @@ The EQ commands above (`set_eq`, `set_eq_band`, `set_eq_enabled`) edit the chain
 
 Buses (at most 64): `add_bus {name?, output?}`, `remove_bus`, `move_bus {bus, to_index}` (the first bus with a device is the engine clock, so moving buses reopens streams), `set_bus_name`, `set_bus_color`, `set_bus_output {bus, output}`, `set_bus_fader {bus, db}`, `set_bus_mute`, `set_bus_limiter {bus, on}`.
 
-Engine: `set_engine {settings: {sample_rate, low_latency, output_latency: "standard"|"low"}}`.
+Engine: `set_engine {settings: {sample_rate, low_latency, output_latency: "standard"|"low", asio?: {driver, buffer_frames?}}}`. With `asio` set (a driver name from `status.asio.drivers`), that ASIO driver runs the engine; strips take its inputs with the source `{"type":"asio","channels":{...like an input...}}` and buses play into its outputs with `{"type":"asio","channels":{...like a device output...}}`. `status.asio: {built, drivers, running?, error?, inputs, outputs, buffer_frames, latency_ms, sample_format}`; `built: false` means this build has no ASIO support (it's an optional GPLv3 module: `--features asio`).
 
 Surround: `set_bus_layout {bus, layout: "stereo"|"quad"|"surround51"|"surround71"}` (in the config as the bus's `layout`, left out for stereo; channel order L, R, C, LFE, rear L, rear R, side L, side R, as Windows orders them; a cable output needs that many channels from its `first_channel`). `set_route_position {strip, bus, position: "front"|"center"|"lfe"|"rear"|"side"|"wide"|"all"}`: where that route lands on a surround bus (the route's `position`, left out for front; ignored on stereo buses). Meter entries of a surround bus are its stereo downmix.
 
