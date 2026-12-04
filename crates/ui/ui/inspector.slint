@@ -21,7 +21,7 @@ component EqGraph inherits Rectangle {
         y: root.height - 14px;
         text: l;
         color: Theme.text-3;
-        font-size: 9px;
+        font-size: 9px * Theme.text-scale;
     }
     // Horizontal grid at ±6, ±12 dB and 0 dB.
     for g in [12, 6, 0, -6, -12] : Rectangle {
@@ -68,7 +68,7 @@ component EqGraph inherits Rectangle {
         Text {
             text: b.label;
             color: b.enabled ? Theme.on-accent : Theme.text-2;
-            font-size: 8px;
+            font-size: 8px * Theme.text-scale;
             font-weight: 800;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -142,8 +142,8 @@ component TransferGraph inherits Rectangle {
         border-radius: 5px;
         background: Theme.text;
     }
-    Text { x: 4px; y: 3px; text: "out"; color: Theme.text-3; font-size: 9px; }
-    Text { x: root.width - self.width - 4px; y: root.height - 14px; text: "in (dB)"; color: Theme.text-3; font-size: 9px; }
+    Text { x: 4px; y: 3px; text: "out"; color: Theme.text-3; font-size: 9px * Theme.text-scale; }
+    Text { x: root.width - self.width - 4px; y: root.height - 14px; text: "in (dB)"; color: Theme.text-3; font-size: 9px * Theme.text-scale; }
 }
 
 // Frequency response of an EQ or filter (20 Hz - 20 kHz, ±18 dB), like the
@@ -162,7 +162,7 @@ component ResponseGraph inherits Rectangle {
         y: root.height - 14px;
         text: l;
         color: Theme.text-3;
-        font-size: 9px;
+        font-size: 9px * Theme.text-scale;
     }
     for g in [12, 6, 0, -6, -12] : Rectangle {
         y: (0.5 - g / 36) * root.height;

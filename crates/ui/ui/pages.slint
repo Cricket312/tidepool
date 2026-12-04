@@ -1,13 +1,13 @@
-import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Chip, HSlider, Dropdown, Switch, SectionTitle, Card, PrimaryButton, GhostButton, NameEntry, ParamRow } from "widgets.slint";
+import { Chip, HSlider, Dropdown, Switch, SectionTitle, Card, PrimaryButton, GhostButton, NameEntry, ParamRow, Field } from "widgets.slint";
 import { Store, SessionData, DevRow, StatItem, CableRow, PresetRow, RecTrackRow, MacroTile } from "store.slint";
 
 export component PageHeader inherits VerticalLayout {
     in property <string> title;
     in property <string> subtitle;
     spacing: 4px;
-    Text { text: root.title; color: Theme.text; font-size: 22px; font-weight: 650; }
+    Text { text: root.title; color: Theme.text; font-size: Theme.f-title; font-weight: 650; }
     Text { text: root.subtitle; color: Theme.text-2; font-size: Theme.f-md; wrap: word-wrap; }
 }
 
@@ -30,7 +30,7 @@ component SessionRow inherits Rectangle {
             Rectangle {
                 width: 32px;
                 height: 32px;
-                border-radius: 9px;
+                border-radius: 9px * Theme.rounding;
                 background: Theme.accent-soft;
                 Text { text: root.s.initial; color: Theme.accent; font-size: Theme.f-lg; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
             }
@@ -162,19 +162,6 @@ component DeviceLine inherits Rectangle {
             }
         }
     }
-}
-
-// A one-line text box bound to a Store property.
-component Field inherits Rectangle {
-    in property <string> placeholder;
-    in-out property <string> text;
-    height: 30px;
-    border-radius: Theme.r-sm;
-    background: Theme.raised;
-    border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.border;
-    if root.text == "" : Text { x: 8px; height: parent.height; text: root.placeholder; color: Theme.text-3; font-size: Theme.f-md; vertical-alignment: center; }
-    input := TextInput { x: 8px; width: parent.width - 16px; height: parent.height; text <=> root.text; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; single-line: true; }
 }
 
 // One VBAN stream in a list.
@@ -495,7 +482,7 @@ component StatTile inherits Rectangle {
         padding: Theme.s3;
         spacing: 2px;
         Text { text: root.item.label; color: Theme.text-3; font-size: Theme.f-xs; font-weight: 600; }
-        Text { text: root.item.value; color: Theme.text; font-size: 20px; font-weight: 650; }
+        Text { text: root.item.value; color: Theme.text; font-size: 20px * Theme.text-scale; font-weight: 650; }
         Text { text: root.item.hint; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
     }
 }
@@ -540,140 +527,6 @@ export component DiagnosticsPage inherits VerticalLayout {
     }
 }
 
-// ---------------- Settings ----------------
-
-export component SettingsPage inherits VerticalLayout {
-    spacing: Theme.s4;
-    PageHeader { title: "Settings"; subtitle: "Appearance and interface behaviour. Audio settings live on the Audio page."; }
-    ScrollView {
-        VerticalLayout {
-            spacing: Theme.s3;
-            alignment: start;
-            Card {
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s4;
-                    HorizontalLayout {
-                        Text { text: "Dark mode"; color: Theme.text; font-size: Theme.f-lg; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { on: Theme.dark; toggled => { Store.dark-toggle(); } }
-                    }
-                    HorizontalLayout {
-                        spacing: Theme.s2;
-                        Text { text: "Accent colour"; color: Theme.text; font-size: Theme.f-lg; vertical-alignment: center; horizontal-stretch: 1; }
-                        for c in [#3ddbb5, #4cb8f5, #b48cf2, #f2a65a, #f27a8c] : Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            border-radius: 12px;
-                            background: c;
-                            border-width: Theme.accent == c ? 2px : 0px;
-                            border-color: Theme.text;
-                            TouchArea { mouse-cursor: pointer; clicked => { Store.accent-selected(c); } }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: Theme.s3;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 2px;
-                            Text { text: "Meter refresh rate"; color: Theme.text; font-size: Theme.f-lg; }
-                            Text { text: "Lower rates use less CPU and GPU. Audio processing is unaffected."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                        }
-                        Dropdown { width: 120px; items: Store.meter-rate-items; current: Store.meter-rate-current; selected(i) => { Store.meter-rate-selected(i); } }
-                    }
-                }
-            }
-            Card {
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s3;
-                    Text { text: "Engine"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
-                    Text {
-                        text: "Closing this window leaves the audio engine running in the background. Use this to stop audio completely.";
-                        color: Theme.text-3;
-                        font-size: Theme.f-sm;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout { alignment: start; PrimaryButton { label: "Stop engine and quit"; danger: true; clicked => { Store.quit-engine(); } } }
-                }
-            }
-            Card {
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s2;
-                    HorizontalLayout {
-                        spacing: Theme.s2;
-                        Text { text: "Presets"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                        GhostButton { label: "Import…"; clicked => { Store.presets-import(); } }
-                        GhostButton { label: "Export…"; clicked => { Store.presets-export(); } }
-                    }
-                    Text { text: Store.presets-summary; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
-                    if Store.presets-note != "" : Text { text: Store.presets-note; color: Theme.accent; font-size: Theme.f-sm; wrap: word-wrap; }
-                    for p in Store.preset-rows : Rectangle {
-                        height: 34px;
-                        border-radius: Theme.r-sm;
-                        background: Theme.card-hover;
-                        HorizontalLayout {
-                            padding-left: Theme.s2;
-                            padding-right: Theme.s1;
-                            spacing: Theme.s2;
-                            Text { text: p.name; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                            Text { text: p.what; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; }
-                            GhostButton { label: "Delete"; min-width: 60px; height: 26px; clicked => { Store.preset-delete(p.id); } }
-                        }
-                    }
-                }
-            }
-            Card {
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s2;
-                    HorizontalLayout {
-                        spacing: Theme.s2;
-                        Text { text: "VST3 plugins"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                        GhostButton { label: "Add folder…"; clicked => { Store.plug-folder-add(); } }
-                        GhostButton { label: Store.plug-scanning ? "Scanning…" : "Scan for plugins"; clicked => { Store.plug-scan(); } }
-                    }
-                    Text { text: Store.plug-summary; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
-                    Text { text: Store.plug-folders-text; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                    for f in Store.plug-extra-folders : Rectangle {
-                        height: 34px;
-                        border-radius: Theme.r-sm;
-                        background: Theme.card-hover;
-                        HorizontalLayout {
-                            padding-left: Theme.s2;
-                            padding-right: Theme.s1;
-                            spacing: Theme.s2;
-                            Text { text: f.name; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                            GhostButton { label: "Remove"; min-width: 60px; height: 26px; clicked => { Store.plug-folder-remove(f.id); } }
-                        }
-                    }
-                    for p in Store.plug-problems : HorizontalLayout {
-                        spacing: Theme.s2;
-                        Text { text: p.name; color: Theme.text-2; font-size: Theme.f-xs; overflow: elide; width: 40%; }
-                        Text { text: p.what; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; horizontal-stretch: 1; }
-                    }
-                }
-            }
-            Card {
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s2;
-                    Text { text: "About"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
-                    Text { text: "Tidepool 0.1. Runs entirely locally: no accounts or telemetry, and no network access unless you switch on network audio (VBAN, local network only)."; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
-                    AboutSlint { height: 120px; }
-                    Text {
-                        text: "Voice noise suppression: RNNoise, © 2005–2017 Xiph.Org Foundation, © 2007–2017 Jean-Marc Valin, © 2017 Mozilla, © 2003–2004 Mark Borgerding; Rust port nnnoiseless © 2020 Joe Neeman. BSD 3-Clause licence, provided \"as is\" without warranty.";
-                        color: Theme.text-3;
-                        font-size: Theme.f-xs;
-                        wrap: word-wrap;
-                    }
-                    Text { text: "VST is a registered trademark, and ASIO a trademark and software, of Steinberg Media Technologies GmbH. ASIO support is an optional module under the GPLv3: builds that include it are GPLv3 as a whole."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                }
-            }
-        }
-    }
-}
-
 // ---------------- Record ----------------
 
 export component RecordPage inherits VerticalLayout {
@@ -710,7 +563,7 @@ export component RecordPage inherits VerticalLayout {
                                     alignment: center;
                                     Rectangle { width: 10px; height: 10px; border-radius: 5px; background: Theme.danger; }
                                 }
-                                Text { text: Store.rec-time; color: Store.rec-active ? Theme.text : Theme.text-2; font-size: 26px; font-weight: 650; }
+                                Text { text: Store.rec-time; color: Store.rec-active ? Theme.text : Theme.text-2; font-size: 26px * Theme.text-scale; font-weight: 650; }
                             }
                             Text { text: Store.rec-detail; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
                         }

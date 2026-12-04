@@ -2,9 +2,16 @@
 // from here, so the whole app restyles from this one file (see DESIGN.md).
 
 export global Theme {
+    // Settings → Appearance (set from Rust; see look.rs).
     in-out property <bool> dark: true;
     in-out property <color> accent: #3ddbb5;
-    in-out property <float> scale: 1.0;
+    // Text on the accent: dark on light accents, white on dark ones.
+    in-out property <color> on-accent: #04201a;
+    in-out property <float> density: 1.0;      // spacing multiplier
+    in-out property <float> rounding: 1.0;     // corner multiplier
+    in-out property <float> text-scale: 1.0;   // type multiplier
+    in-out property <bool> animations: true;
+    in-out property <string> font: "";         // "" = the system font
 
     // Surfaces, back to front.
     out property <color> bg: dark ? #0b1214 : #eaf0ef;
@@ -24,37 +31,41 @@ export global Theme {
     // Accent and semantic colours.
     out property <color> accent-soft: accent.with-alpha(0.14);
     out property <color> accent-strong: accent.darker(0.15);
-    out property <color> on-accent: #04201a;
     out property <color> mute: #f2667a;
     out property <color> solo: #f2c35c;
-    out property <color> ok: #5bd38e;
-    out property <color> warn: #f2c35c;
-    out property <color> danger: #f2667a;
+    // Darker in the light theme, so they read as text on white and still
+    // carry dark ink as a fill (both at least 3.8:1).
+    out property <color> ok: dark ? #5bd38e : #23935a;
+    out property <color> warn: dark ? #f2c35c : #a87a0c;
+    out property <color> danger: dark ? #f2667a : #d23f58;
+    // Dark ink for text on the semantic colours.
+    out property <color> ink: #04201a;
 
     // Meter gradient: calm below -12 dB, amber to -3 dB, red above.
     out property <brush> meter-fill: @linear-gradient(0deg, #2fbf9c 0%, #3ddbb5 70%, #f2c35c 86%, #f2667a 96%);
 
-    // Shape and spacing.
-    out property <length> r-xs: 4px;
-    out property <length> r-sm: 6px;
-    out property <length> r-md: 10px;
-    out property <length> r-lg: 14px;
-    out property <length> s1: 4px;
-    out property <length> s2: 8px;
-    out property <length> s3: 12px;
-    out property <length> s4: 16px;
-    out property <length> s5: 24px;
+    // Shape and spacing (scaled by the rounding and density settings).
+    out property <length> r-xs: 4px * rounding;
+    out property <length> r-sm: 6px * rounding;
+    out property <length> r-md: 10px * rounding;
+    out property <length> r-lg: 14px * rounding;
+    out property <length> s1: round(4px * density / 1px) * 1px;
+    out property <length> s2: round(8px * density / 1px) * 1px;
+    out property <length> s3: round(12px * density / 1px) * 1px;
+    out property <length> s4: round(16px * density / 1px) * 1px;
+    out property <length> s5: round(24px * density / 1px) * 1px;
 
-    // Type scale.
-    out property <length> f-xs: 10px;
-    out property <length> f-sm: 11px;
-    out property <length> f-md: 12px;
-    out property <length> f-lg: 14px;
-    out property <length> f-xl: 18px;
+    // Type scale (scaled by the text size setting).
+    out property <length> f-xs: 10px * text-scale;
+    out property <length> f-sm: 11px * text-scale;
+    out property <length> f-md: 12px * text-scale;
+    out property <length> f-lg: 14px * text-scale;
+    out property <length> f-xl: 18px * text-scale;
+    out property <length> f-title: 22px * text-scale;
 
-    // Motion. Short and restrained; set to 0 for "reduce animations".
-    in-out property <duration> fast: 90ms;
-    in-out property <duration> normal: 160ms;
+    // Motion. Short and restrained; none when animations are off.
+    out property <duration> fast: animations ? 90ms : 0ms;
+    out property <duration> normal: animations ? 160ms : 0ms;
 }
 
 // Simple line icons as SVG path data on a 24x24 grid.

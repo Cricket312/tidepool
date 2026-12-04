@@ -10,6 +10,7 @@ mod prefs;
 mod effects;
 mod fx_live;
 mod files;
+mod look;
 mod asio_ui;
 mod vban_ui;
 mod channels_ui;
@@ -90,6 +91,8 @@ struct App {
     /// The drawn patchbay, for hit-testing.
     pb: routing::Layout,
     prefs: prefs::Prefs,
+    /// Settings → Appearance: what Windows says, fonts, the launch scale.
+    look: look::LookState,
     data_dir: Option<String>,
 }
 
@@ -108,6 +111,7 @@ const PAGE_ROUTING: i32 = 1;
 const PAGE_APPS: i32 = 2;
 const PAGE_AUDIO: i32 = 3;
 const PAGE_DIAGNOSTICS: i32 = 4;
+pub(crate) const PAGE_SETTINGS: i32 = 5;
 const METER_RATES: [u32; 3] = [15, 30, 60];
 
 enum StripSourceChoice {
@@ -984,6 +988,8 @@ fn arg(name: &str) -> Option<String> {
 fn main() -> Result<(), slint::PlatformError> {
     let data_dir = arg("--data-dir");
     let prefs = prefs::Prefs::load(data_dir.as_deref());
+    // Settings → Appearance → Interface scale: only when the window opens.
+    look::apply_launch_scale(&prefs.look);
 
     // Renderer: the CPU renderer is the default. Measured on an RX 7800 XT it
     // used ~26 MB and less CPU than the OpenGL renderer (~230 MB, mostly
@@ -997,9 +1003,6 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let ui = AppWindow::new()?;
-    let theme = ui.global::<Theme>();
-    theme.set_dark(prefs.dark);
-    theme.set_accent(view::color(&prefs.accent));
 
     let store = ui.global::<Store>();
     let strips = Rc::new(VecModel::<StripData>::default());
@@ -1019,8 +1022,12 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Connection: events and status are marshalled onto the UI thread.
     let weak = ui.as_weak();
+    // A demo window (or --no-engine) never starts the engine: it shows a
+    // generated mix and must not bring up audio with anyone's settings.
+    let launch_engine = arg("--dev-demo-mix").is_none() && !std::env::args().any(|a| a == "--no-engine");
     let conn = conn::start(
         data_dir.clone(),
+        launch_engine,
         move |ev| {
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|a| a.on_event(ev));
@@ -1085,10 +1092,13 @@ fn main() -> Result<(), slint::PlatformError> {
             fx_note: String::new(),
             presets_note: String::new(),
             pb: Default::default(),
+            look: look::LookState::new(&prefs.look),
             prefs,
             data_dir,
         })
     });
+    with_app(|a| a.apply_look());
+    look::connect(&ui);
 
     // Developer flags for scripted screenshots and testing (not user-facing):
     // --dev-page N, --dev-select strip:ID|bus:ID, --dev-tab N, --dev-menu ID,
@@ -1096,7 +1106,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // --dev-patchbay (routing page opens on the patchbay), --dev-demo-mix SxB
     // (show a generated mix of S inputs and B buses; display only),
     // --dev-fx N (with --dev-select: open the chain's Nth effect, from 0).
-    if let Some(p) = arg("--dev-page").and_then(|s| s.parse::<i32>().ok()) {
+    if let Some(p) = arg("--page").or_else(|| arg("--dev-page")).and_then(|s| s.parse::<i32>().ok()) {
         ui.set_page(p);
         with_app(|a| a.page = p);
     }
@@ -1183,6 +1193,13 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(id) = arg("--dev-menu").and_then(|s| s.parse::<i32>().ok()) {
         store.set_dev_menu_id(id);
     }
+    // A demo window draws its mix at once: it may have no engine to wait for.
+    with_app(|a| {
+        if a.demo {
+            a.status.plugins = plugins_ui::demo_statuses(a.config.as_ref());
+            a.config_changed();
+        }
+    });
 
     // ----- mixer -----
     store.on_select(|kind, id| {
@@ -1632,24 +1649,6 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             a.conn.meter_hz.store(u32::MAX, Ordering::Relaxed); // force a resubscribe
             a.set_meter_rate();
-        });
-    });
-    store.on_accent_selected(|c| {
-        with_app(|a| {
-            if let Some(ui) = a.ui() {
-                ui.global::<Theme>().set_accent(c);
-            }
-            a.prefs.accent = view::hex(c);
-            a.prefs.save(a.data_dir.as_deref());
-        });
-    });
-    store.on_dark_toggle(|| {
-        with_app(|a| {
-            a.prefs.dark = !a.prefs.dark;
-            a.prefs.save(a.data_dir.as_deref());
-            if let Some(ui) = a.ui() {
-                ui.global::<Theme>().set_dark(a.prefs.dark);
-            }
         });
     });
     store.on_quit_engine(|| {

@@ -122,12 +122,19 @@ Order: things that need nothing from outside first; ASIO (Steinberg's SDK licenc
 | 8. Virtual ASIO / inserts | ✅ (feasibility) | Feasible without a kernel driver: an ASIO driver is a user-mode COM DLL that the DAW loads, so none of Plan B (signing, test mode) is needed. Proved with a prototype driver DLL, "Tidepool Virtual ASIO" (`crates/asio-virtual`, GPLv3): a host loaded the built DLL, created the driver through its class factory and ran it at Tidepool's clock through shared memory; every sample came back exactly one buffer later. Still to do for a usable version (DRIVER.md): the engine side (a strip source and bus output), registration by an installer (admin rights, not done here), a 32-bit build for 32-bit DAWs, inserts, several DAWs at once |
 
 
-## Phase 7: Customisation and integrations (not started)
-- Themes, compact and vertical layouts, minimal mode, modular feature settings.
-- Profiles and automation.
-- MIDI.
-- Local API: done in Phase 1, extended as features land.
-- Aqua Glass integration and ESP32 macro pad.
+## Phase 7: Customisation and integrations (started 2026-12-03)
+
+Order: the interface first (nothing outside Tidepool), then what the engine runs, then integrations with other software and hardware.
+
+| Step | Status | Notes |
+|---|---|---|
+| 1. Appearance | ✅ | Settings → Appearance: theme (dark, light, or match Windows, following it when it changes), accent (six swatches, Windows' accent colour, or any #rrggbb, adjusted just enough to stay readable on the theme, with dark or white text on it, whichever reads better), text size, density, corner rounding, font (Windows' own fonts, only those installed), animations, meter refresh rate: all apply at once, from one set of design tokens. Interface scale (80–150 % on top of Windows' scaling) applies when the window opens; "Reopen window" does it without touching audio (the engine is a separate process). Light theme reviewed and fixed: warning, error and OK colours get darker shades that read on white. Also: a demo window (`--dev-demo-mix`, or `--no-engine`) never starts the engine |
+| 2. Interface modes and layouts | ⬜ | Compact, vertical (portrait), minimal and performance modes; strip widths; which pages the sidebar shows; drag to reorder strips; resizable inspector; each mode keeps its own window layout |
+| 3. Optional features | ⬜ | Settings → Features: switch off what you don't use (VST3, network audio, recording, MIDI, hotkeys, local API clients, automatic profiles, diagnostics), with its measured cost; switched-off features don't start at all |
+| 4. Profiles | ⬜ | Save and switch whole setups (mix, routing, effects, devices, macros, layout, features): by hand, hotkey, macro or API, automatically when an app runs or a device appears; import, export, backups; switching without clicks |
+| 5. Automation | ⬜ | More macro triggers and actions: momentary (hold) buttons, sequences with waits, "when a level goes over a threshold", switch profile, change output device, restart the engine |
+| 6. MIDI | ⬜ | MIDI controllers: learn a control, faders, knobs and encoders (relative), buttons for mutes and macros, LED feedback |
+| 7. Integrations | ⬜ | Local API access control (apps are approved once, and can be limited to their own channel), a Rust client library, the ESP32 macro pad's needs (names, states, meters, profile switching) and Aqua Glass controlling its own channel; documented in API.md |
 
 ## Phase 8: Optimisation, installer, release (not started)
 - CPU, RAM and GPU profiling.

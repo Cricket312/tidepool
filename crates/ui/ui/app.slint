@@ -3,10 +3,11 @@ import { Icon, PrimaryButton, GhostButton } from "widgets.slint";
 import { Store } from "store.slint";
 import { MixerPage } from "mixer.slint";
 import { InspectorPanel } from "inspector.slint";
-import { AppsPage, AudioPage, DiagnosticsPage, SettingsPage, RecordPage, MacrosPage } from "pages.slint";
+import { AppsPage, AudioPage, DiagnosticsPage, RecordPage, MacrosPage } from "pages.slint";
+import { SettingsPage, Appearance } from "settings.slint";
 import { RoutingPage } from "routing.slint";
 
-export { Theme, Store }
+export { Theme, Store, Appearance }
 
 component NavButton inherits Rectangle {
     in property <string> icon;
@@ -33,7 +34,7 @@ component NavButton inherits Rectangle {
         Text {
             text: root.label;
             color: root.active ? Theme.accent : Theme.text-3;
-            font-size: 9px;
+            font-size: 9px * Theme.text-scale;
             font-weight: 600;
             horizontal-alignment: center;
         }
@@ -51,7 +52,8 @@ export component AppWindow inherits Window {
     preferred-width: 1360px;
     preferred-height: 820px;
     background: Theme.bg;
-    default-font-size: 12px;
+    default-font-size: Theme.f-md;
+    default-font-family: Theme.font;
 
     in-out property <int> page: 0;
     property <bool> inspector-open: page == 0 && Store.selected-kind != 0;
@@ -73,7 +75,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         width: 36px;
                         height: 36px;
-                        border-radius: 10px;
+                        border-radius: 10px * Theme.rounding;
                         background: @linear-gradient(135deg, Theme.accent 0%, Theme.accent.darker(0.35) 100%);
                         Icon { icon: Icons.logo; tint: Theme.on-accent; width: 22px; height: 22px; }
                     }

@@ -53,9 +53,12 @@ fn spawn_engine(data_dir: &Option<String>) -> Result<(), String> {
 }
 
 /// Start the connection thread. `on_event` and `on_status` are called from
-/// that thread; they must hand work to the UI thread themselves.
+/// that thread; they must hand work to the UI thread themselves. With
+/// `launch` false the window never starts an engine (demo and test windows):
+/// it waits for one that's running.
 pub fn start(
     data_dir: Option<String>,
+    launch: bool,
     on_event: impl Fn(Event) + Send + Sync + 'static,
     on_status: impl Fn(Status) + Send + Sync + 'static,
 ) -> Conn {
@@ -66,7 +69,7 @@ pub fn start(
     let on_event = Arc::new(on_event);
     std::thread::Builder::new()
         .name("tp-ui-conn".into())
-        .spawn(move || run(rx, tx, data_dir, meter_hz, quitting, on_event, on_status))
+        .spawn(move || run(rx, tx, data_dir, launch, meter_hz, quitting, on_event, on_status))
         .expect("connection thread");
     conn
 }
@@ -75,6 +78,7 @@ fn run(
     rx: Receiver<Out>,
     tx: Sender<Out>,
     data_dir: Option<String>,
+    launch: bool,
     meter_hz: Arc<AtomicU32>,
     quitting: Arc<AtomicBool>,
     on_event: Arc<dyn Fn(Event) + Send + Sync>,
@@ -90,7 +94,9 @@ fn run(
             Ok(p) => Arc::new(p),
             Err(_) => {
                 // Not running (or crashed): start it, at most every 5 s.
-                if last_spawn.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+                if !launch {
+                    on_status(Status::EngineMissing("not running (this window doesn't start it)".into()));
+                } else if last_spawn.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
                     last_spawn = Some(Instant::now());
                     if let Err(e) = spawn_engine(&data_dir) {
                         on_status(Status::EngineMissing(e));

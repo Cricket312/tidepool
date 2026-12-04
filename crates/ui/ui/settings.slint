@@ -1,0 +1,249 @@
+// Settings: appearance, the engine, presets, plugin folders, about.
+
+import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Dropdown, Switch, Card, PrimaryButton, GhostButton, Field } from "widgets.slint";
+import { Store } from "store.slint";
+import { PageHeader } from "pages.slint";
+
+// Settings → Appearance: the choices and what's picked (filled from Rust,
+// look.rs). Picking applies at once, except the interface scale, which the
+// window takes when it opens.
+export global Appearance {
+    in property <[string]> theme-items;
+    in property <int> theme;
+    in property <[color]> swatches;
+    // The colour picked (before it's adjusted to stay readable).
+    in property <color> chosen;
+    in property <bool> follow-windows;
+    in property <bool> has-windows-accent;
+    in property <color> windows-accent;
+    in-out property <string> custom-text;
+    in property <string> accent-message;
+    in property <[string]> text-items;
+    in property <int> text-size;
+    in property <[string]> density-items;
+    in property <int> density;
+    in property <[string]> rounding-items;
+    in property <int> rounding;
+    in property <[string]> scale-items;
+    in property <int> scale;
+    // Set while the window runs at another scale than the one picked.
+    in property <string> scale-note;
+    in property <[string]> font-items;
+    in property <int> font;
+    callback theme-selected(int);
+    callback swatch(color);
+    callback windows-accent-picked();
+    callback custom-accent(string);
+    callback text-selected(int);
+    callback density-selected(int);
+    callback rounding-selected(int);
+    callback scale-selected(int);
+    callback font-selected(int);
+    callback animations-toggle();
+    callback reopen();
+}
+
+// A setting: its name and an optional hint on the left, its control on the right.
+component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> hint;
+    spacing: Theme.s3;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text { text: root.title; color: Theme.text; font-size: Theme.f-lg; }
+        if root.hint != "" : Text { text: root.hint; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+    }
+    @children
+}
+
+component Swatch inherits Rectangle {
+    in property <color> c;
+    in property <bool> picked;
+    callback clicked();
+    width: 24px;
+    height: 24px;
+    border-radius: 12px;
+    background: c;
+    border-width: picked ? 2px : 0px;
+    border-color: Theme.text;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component SettingsPage inherits VerticalLayout {
+    spacing: Theme.s4;
+    PageHeader { title: "Settings"; subtitle: "Appearance and interface behaviour. Audio settings live on the Audio page."; }
+    ScrollView {
+        VerticalLayout {
+            spacing: Theme.s3;
+            alignment: start;
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s4;
+                    Text { text: "Appearance"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    SettingRow {
+                        title: "Theme";
+                        hint: Appearance.theme == 2 ? "Follows the light or dark setting in Windows, also when it changes." : "";
+                        Dropdown { width: 170px; items: Appearance.theme-items; current: Appearance.theme; selected(i) => { Appearance.theme-selected(i); } }
+                    }
+                    SettingRow {
+                        title: "Accent colour";
+                        hint: Appearance.accent-message != "" ? Appearance.accent-message : "Colours are adjusted slightly where needed so text stays readable.";
+                        HorizontalLayout {
+                            horizontal-stretch: 0;
+                            spacing: Theme.s2;
+                            for c in Appearance.swatches : VerticalLayout {
+                                alignment: center;
+                                Swatch { c: c; picked: !Appearance.follow-windows && Appearance.chosen == c; clicked => { Appearance.swatch(c); } }
+                            }
+                            if Appearance.has-windows-accent : HorizontalLayout {
+                                spacing: Theme.s1;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Swatch { c: Appearance.windows-accent; picked: Appearance.follow-windows; clicked => { Appearance.windows-accent-picked(); } }
+                                }
+                                Text { text: "Windows"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Field {
+                                    width: 96px;
+                                    placeholder: "#rrggbb";
+                                    text <=> Appearance.custom-text;
+                                    accepted => { Appearance.custom-accent(self.text); }
+                                }
+                            }
+                            VerticalLayout { alignment: center; GhostButton { label: "Use"; clicked => { Appearance.custom-accent(Appearance.custom-text); } } }
+                        }
+                    }
+                    SettingRow {
+                        title: "Text size";
+                        Dropdown { width: 170px; items: Appearance.text-items; current: Appearance.text-size; selected(i) => { Appearance.text-selected(i); } }
+                    }
+                    SettingRow {
+                        title: "Density";
+                        hint: "The space between and around controls.";
+                        Dropdown { width: 170px; items: Appearance.density-items; current: Appearance.density; selected(i) => { Appearance.density-selected(i); } }
+                    }
+                    SettingRow {
+                        title: "Corners";
+                        Dropdown { width: 170px; items: Appearance.rounding-items; current: Appearance.rounding; selected(i) => { Appearance.rounding-selected(i); } }
+                    }
+                    SettingRow {
+                        title: "Interface scale";
+                        hint: Appearance.scale-note != "" ? Appearance.scale-note : "On top of Windows' own display scaling. The window takes a new scale when it opens.";
+                        if Appearance.scale-note != "" : VerticalLayout { alignment: center; PrimaryButton { label: "Reopen window"; clicked => { Appearance.reopen(); } } }
+                        Dropdown { width: 170px; items: Appearance.scale-items; current: Appearance.scale; selected(i) => { Appearance.scale-selected(i); } }
+                    }
+                    SettingRow {
+                        title: "Font";
+                        hint: "Fonts that come with Windows; only those installed are listed.";
+                        Dropdown { width: 170px; items: Appearance.font-items; current: Appearance.font; selected(i) => { Appearance.font-selected(i); } }
+                    }
+                    SettingRow {
+                        title: "Animations";
+                        hint: "Short transitions on hover, switches and the page indicator.";
+                        VerticalLayout { alignment: center; Switch { on: Theme.animations; toggled => { Appearance.animations-toggle(); } } }
+                    }
+                    SettingRow {
+                        title: "Meter refresh rate";
+                        hint: "Lower rates use less CPU and GPU. Audio processing is unaffected.";
+                        Dropdown { width: 170px; items: Store.meter-rate-items; current: Store.meter-rate-current; selected(i) => { Store.meter-rate-selected(i); } }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
+                    Text { text: "Engine"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    Text {
+                        text: "Closing this window leaves the audio engine running in the background. Use this to stop audio completely.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-sm;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout { alignment: start; PrimaryButton { label: "Stop engine and quit"; danger: true; clicked => { Store.quit-engine(); } } }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "Presets"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                        GhostButton { label: "Import…"; clicked => { Store.presets-import(); } }
+                        GhostButton { label: "Export…"; clicked => { Store.presets-export(); } }
+                    }
+                    Text { text: Store.presets-summary; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
+                    if Store.presets-note != "" : Text { text: Store.presets-note; color: Theme.accent; font-size: Theme.f-sm; wrap: word-wrap; }
+                    for p in Store.preset-rows : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.r-sm;
+                        background: Theme.card-hover;
+                        HorizontalLayout {
+                            padding-left: Theme.s2;
+                            padding-right: Theme.s1;
+                            spacing: Theme.s2;
+                            Text { text: p.name; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            Text { text: p.what; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; }
+                            GhostButton { label: "Delete"; min-width: 60px; height: 26px; clicked => { Store.preset-delete(p.id); } }
+                        }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "VST3 plugins"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                        GhostButton { label: "Add folder…"; clicked => { Store.plug-folder-add(); } }
+                        GhostButton { label: Store.plug-scanning ? "Scanning…" : "Scan for plugins"; clicked => { Store.plug-scan(); } }
+                    }
+                    Text { text: Store.plug-summary; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
+                    Text { text: Store.plug-folders-text; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                    for f in Store.plug-extra-folders : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.r-sm;
+                        background: Theme.card-hover;
+                        HorizontalLayout {
+                            padding-left: Theme.s2;
+                            padding-right: Theme.s1;
+                            spacing: Theme.s2;
+                            Text { text: f.name; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            GhostButton { label: "Remove"; min-width: 60px; height: 26px; clicked => { Store.plug-folder-remove(f.id); } }
+                        }
+                    }
+                    for p in Store.plug-problems : HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: p.name; color: Theme.text-2; font-size: Theme.f-xs; overflow: elide; width: 40%; }
+                        Text { text: p.what; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; horizontal-stretch: 1; }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    Text { text: "About"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    Text { text: "Tidepool 0.1. Runs entirely locally: no accounts or telemetry, and no network access unless you switch on network audio (VBAN, local network only)."; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
+                    AboutSlint { height: 120px; }
+                    Text {
+                        text: "Voice noise suppression: RNNoise, © 2005–2017 Xiph.Org Foundation, © 2007–2017 Jean-Marc Valin, © 2017 Mozilla, © 2003–2004 Mark Borgerding; Rust port nnnoiseless © 2020 Joe Neeman. BSD 3-Clause licence, provided \"as is\" without warranty.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-xs;
+                        wrap: word-wrap;
+                    }
+                    Text { text: "VST is a registered trademark, and ASIO a trademark and software, of Steinberg Media Technologies GmbH. ASIO support is an optional module under the GPLv3: builds that include it are GPLv3 as a whole."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+}

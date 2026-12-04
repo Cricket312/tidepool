@@ -102,7 +102,7 @@ Status values: Not started · In development · Experimental · Implemented · T
 | Mixer view, inspector, Apps, Audio, Diagnostics, Settings | Implemented | |
 | Virtual cable management (Audio page) | Implemented | Add, rename, model, tap, remove, status; keep-defaults switch and permission choice. Rendering verified by screenshot |
 | Permission banner | Tested | Shown when the engine needs consent to change a Windows setting; the user's Allow was received and acted on |
-| Dark/light theme, accent colours, meter rate | Implemented | Light theme not yet visually reviewed |
+| Appearance (Settings) | Tested | Theme: dark, light or match Windows (follows it when it changes). Accent: six swatches, Windows' accent colour, or any #rrggbb; adjusted just enough to stay readable on each theme (3:1 against the surfaces it's drawn on), and text on it is dark or white, whichever reads better. Text size, density (spacing), corner rounding, font (Windows' own fonts, only those installed), animations on or off, meter refresh rate: all apply at once. Interface scale (80–150 %, on top of Windows' display scaling) applies when the window opens; "Reopen window" does that without touching audio. Saved in ui.json, never in the mix. Light theme reviewed (screenshots) |
 | Meters pause while minimised | Tested | Window CPU ≈ 0 when minimised |
 | Engine watchdog in the window | Tested | |
 | System tray (engine) | Tested | Icon drawn in code. Tested: click opens the mixer, or raises it if already open. Menu items (mute outputs/mics, restart, exit) share the command path with the API; not clicked by automation |

@@ -2,7 +2,7 @@
 
 ## Automated
 
-`cargo test --workspace`: 219 tests (and one documentation example), all passing as of 2026-12-03, in debug and release builds (the full-size mixer benchmark runs only in release), plus two real-time engine tests that are skipped by default (`cargo test --release -p tidepool-engine -- --ignored`; see Phase 2, step 5 and Phase 3 multichannel cables).
+`cargo test --workspace`: 221 tests (and one documentation example), all passing as of 2026-12-03, in debug and release builds (the full-size mixer benchmark runs only in release), plus two real-time engine tests that are skipped by default (`cargo test --release -p tidepool-engine -- --ignored`; see Phase 2, step 5 and Phase 3 multichannel cables).
 
 | Crate | Tests | Covers |
 |---|---|---|
@@ -441,3 +441,15 @@ Every test uses the loopback address (127.0.0.1): nothing goes out on the networ
 | The prototype DLL in a host (asio-virtual) | Through `DllGetClassObject` and the class factory, created with its class id as the interface (as ASIO hosts ask): name "Tidepool Virtual ASIO", 2 in and 2 out ("From Tidepool L"...), float samples, 256 frames at 48 kHz. Without Tidepool's shared-memory channel, `init` fails with "Tidepool isn't running, or its virtual ASIO device is off". With it, 40 blocks from a stand-in for Tidepool: the first block back is silence, then each block is exactly the one sent before it. Another class id is refused (CLASS_E_CLASSNOTAVAILABLE) |
 | The built DLL file | Loaded with `LoadLibrary`; `DllGetClassObject` and `DllRegisterServer` are exported; the same round trip passes through the loaded DLL |
 | Not done | Registering it (`regsvr32`: admin rights, writes HKCR and HKLM), opening it from a real DAW, the engine side |
+
+## Phase 7, step 1: appearance (2026-12-03)
+
+| Check | Result |
+|---|---|
+| Colours (unit tests) | `#3DDBB5`, `3ddbb5`, `#fa0` parse; `#12345` and `teal` don't. Every swatch is readable as is in the dark theme; in the light theme each is darkened to at least 3:1 against white, and not much more. Navy, black and white end up usable on both themes. Text on the accent: dark ink on seafoam, white on a dark blue |
+| Settings file (unit tests) | Every setting round-trips through ui.json (stored to two decimals); a file from before Phase 7 (only `dark` and `accent`) loads as Light with its accent; junk values are ignored or snapped to the nearest choice, and a font that isn't on the list falls back to the system font |
+| Fonts (unit test) | DirectWrite finds Arial and not a made-up family |
+| Screenshots (demo windows, own settings folder) | Settings page in dark; light theme on the mixer, routing matrix, inspector and Settings (Large text, Compact, Square corners, Bahnschrift); Windows' accent (green on the dev machine) at 125 % scale: the window opened at exactly 125 % of its usual size |
+| Reopen window (clicks posted to the demo window only) | Picking 110 % shows "The window uses 100 % until it's reopened" and a Reopen window button; pressing it closed the window and a new one opened on Settings with the same arguments, at 110 % (1513 × 942 instead of 1376 × 859) |
+| Demo windows never start an engine | With no engine running (after a Windows restart), every demo window showed "Engine unavailable: not running (this window doesn't start it)" and no engine process appeared |
+| Not tested | Following Windows when its light/dark setting changes (that would mean changing a Windows setting); the code path is winit's ThemeChanged event |

@@ -21,7 +21,7 @@ export component Chip inherits Rectangle {
     in property <string> label;
     in property <bool> on;
     in property <color> on-color: Theme.accent;
-    in property <color> on-text: Theme.on-accent;
+    in property <color> on-text: root.on-color == Theme.accent ? Theme.on-accent : Theme.ink;
     in property <bool> enabled: true;
     in property <length> font-size: Theme.f-sm;
     callback clicked();
@@ -62,7 +62,7 @@ export component PrimaryButton inherits Rectangle {
         padding-right: Theme.s3;
         Text {
             text: root.label;
-            color: Theme.on-accent;
+            color: root.danger ? Theme.ink : Theme.on-accent;
             font-size: Theme.f-md;
             font-weight: 650;
             vertical-alignment: center;
@@ -483,4 +483,28 @@ export component NameEntry inherits HorizontalLayout {
     }
     PrimaryButton { label: "Save"; min-width: 64px; clicked => { root.save(field.text); } }
     GhostButton { label: "Cancel"; clicked => { root.cancel(); } }
+}
+
+// A one-line text box bound to a property; Enter calls `accepted`.
+export component Field inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    callback accepted();
+    height: 30px;
+    border-radius: Theme.r-sm;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    if root.text == "" : Text { x: 8px; height: parent.height; text: root.placeholder; color: Theme.text-3; font-size: Theme.f-md; vertical-alignment: center; }
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: Theme.f-md;
+        vertical-alignment: center;
+        single-line: true;
+        accepted => { root.accepted(); }
+    }
 }

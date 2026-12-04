@@ -87,7 +87,7 @@ component CellView inherits Rectangle {
         if root.cell.badge != "" : Text {
             text: root.cell.badge;
             color: Theme.text-2;
-            font-size: 9px;
+            font-size: 9px * Theme.text-scale;
             horizontal-alignment: center;
             overflow: elide;
         }

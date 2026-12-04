@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub struct Prefs {
-    pub dark: bool,
-    pub accent: String,
+    /// Settings → Appearance.
+    pub look: crate::look::Look,
     pub meter_hz: u32,
     /// Patchbay boxes moved by hand: node key ("i:3", "b:1", "o:default"...)
     /// to canvas position. Boxes not listed are placed automatically.
@@ -16,7 +16,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { dark: true, accent: "#3ddbb5".into(), meter_hz: 30, patchbay: HashMap::new() }
+        Self { look: Default::default(), meter_hz: 30, patchbay: HashMap::new() }
     }
 }
 
@@ -37,14 +37,7 @@ impl Prefs {
     pub fn parse(text: &str) -> Self {
         let mut p = Prefs::default();
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return p };
-        if let Some(d) = v.get("dark").and_then(|x| x.as_bool()) {
-            p.dark = d;
-        }
-        if let Some(a) = v.get("accent").and_then(|x| x.as_str()) {
-            if a.len() == 7 && a.starts_with('#') {
-                p.accent = a.to_string();
-            }
-        }
+        p.look = crate::look::Look::from_json(&v);
         if let Some(m) = v.get("meter_hz").and_then(|x| x.as_u64()) {
             p.meter_hz = (m as u32).clamp(5, 60);
         }
@@ -69,7 +62,11 @@ impl Prefs {
 
     pub fn to_json(&self) -> String {
         let patchbay: serde_json::Map<String, serde_json::Value> = self.patchbay.iter().map(|(k, (x, y))| (k.clone(), serde_json::json!([x, y]))).collect();
-        let v = serde_json::json!({ "dark": self.dark, "accent": self.accent, "meter_hz": self.meter_hz, "patchbay": patchbay });
+        let mut obj = serde_json::Map::new();
+        self.look.to_json(&mut obj);
+        obj.insert("meter_hz".into(), serde_json::json!(self.meter_hz));
+        obj.insert("patchbay".into(), serde_json::Value::Object(patchbay));
+        let v = serde_json::Value::Object(obj);
         serde_json::to_string_pretty(&v).unwrap_or_default()
     }
 }

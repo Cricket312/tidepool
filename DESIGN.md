@@ -22,19 +22,19 @@ Light-mode values sit alongside each token.
 
 **Text:** `text` `#e4efed`; `text-2` `#8fa7a3` for secondary text; `text-3` `#5a716d` for labels and hints.
 
-**Accent:** `accent` `#3ddbb5` (user-selectable), plus `accent-soft` (14% alpha, for selected backgrounds) and `on-accent` `#04201a` (text on the accent).
+**Accent:** `accent` `#3ddbb5` by default (Settings → Appearance: six swatches, Windows' accent or any colour), plus `accent-soft` (14% alpha, for selected backgrounds) and `on-accent` (text on the accent). Rust (`look.rs`) sets both: the picked colour is lightened (dark theme) or darkened (light theme) just enough to reach 3:1 against the lightest surface it's drawn on (`raised` in dark, `card` in light), and `on-accent` is the dark ink `#04201a` or white, whichever contrasts more.
 
-**Semantic:** `mute` / `danger` `#f2667a`; `solo` / `warn` `#f2c35c`; `ok` `#5bd38e`.
+**Semantic:** `mute` / `danger` `#f2667a`; `solo` / `warn` `#f2c35c`; `ok` `#5bd38e`. In the light theme `danger`, `warn` and `ok` are `#d23f58`, `#a87a0c` and `#23935a`, which read as text on white and still carry dark ink as a fill. `ink` `#04201a` is the text on semantic and bus-coloured fills (chips use it unless they're accent-coloured).
 
 **Meter fill:** a gradient matched to the meter scale (−60 to +3 dB): calm green below −12 dB, amber to −3 dB, red above.
 
-**Shape:** radii `r-xs` 4, `r-sm` 6, `r-md` 10 (cards), `r-lg` 14 (panels).
+**Shape:** radii `r-xs` 4, `r-sm` 6, `r-md` 10 (cards), `r-lg` 14 (panels), times `rounding` (Settings → Appearance → Corners: 0.25, 0.6, 1, 1.4). Circles and pills keep their own radii.
 
-**Spacing:** `s1`–`s5` = 4, 8, 12, 16, 24 px.
+**Spacing:** `s1`–`s5` = 4, 8, 12, 16, 24 px, times `density` (0.75, 1, 1.25), rounded to whole pixels.
 
-**Type:** 10 px labels (uppercase section titles with 0.8 px tracking), 11–12 px body, 14 px strip names, 18 px panel titles, 22 px page titles. Semibold (600–650) for names and values; regular for descriptions.
+**Type:** every size is times `text-scale` (0.9 to 1.25); `font` is the family (empty: Segoe UI). 10 px labels (uppercase section titles with 0.8 px tracking), 11–12 px body, 14 px strip names, 18 px panel titles, 22 px page titles. Semibold (600–650) for names and values; regular for descriptions.
 
-**Motion:** `fast` 90 ms (hover, toggles), `normal` 160 ms (switches, nav indicator), easing ease-out. Animation is never needed to understand state.
+**Motion:** `fast` 90 ms (hover, toggles), `normal` 160 ms (switches, nav indicator), easing ease-out; both 0 when `animations` is off. Animation is never needed to understand state.
 
 ## Components (`widgets.slint`)
 - **Chip:** compact toggle for mute (red), solo (amber), routes (the bus colour) and FX enables (accent).
@@ -53,6 +53,6 @@ Light-mode values sit alongside each token.
 - **Routing page:** one grid cell or one cable per connection, tinted with the bus colour (cells) or the source colour (cables). Off cells are empty and show "+" on hover; automatic mix-minus sends are faint ("auto"); impossible cells (a bus to itself, a feedback loop) show a dot and a not-allowed cursor, and clicking one explains why. The selected connection gets a white outline or cable and opens one editor bar at the bottom, shared by both views. The keyboard focus is an accent outline. Matrix headers stay in view while the cells scroll. Patchbay boxes show a grab cursor and can be moved; ports show a crosshair and start cables.
 
 ## To review
-- Light theme hasn't been visually reviewed yet.
-- Custom font: the system font (Segoe UI) is used for now; bundling Inter is optional.
+- Light theme: reviewed 2026-12-03 (mixer, routing, inspector, settings); the semantic colours got light-theme shades.
+- Fonts: the user picks one of Windows' own (Settings → Appearance); bundling Inter is optional.
 - Icons are simple line paths on a 24 px grid (`Icons` global); a fuller set is needed for the later views.
