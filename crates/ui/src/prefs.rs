@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub struct Prefs {
     /// Settings → Appearance.
     pub look: crate::look::Look,
+    /// Settings → Interface: mode, sidebar, widths, window places.
+    pub view: crate::layout::View,
     pub meter_hz: u32,
     /// Patchbay boxes moved by hand: node key ("i:3", "b:1", "o:default"...)
     /// to canvas position. Boxes not listed are placed automatically.
@@ -16,7 +18,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { look: Default::default(), meter_hz: 30, patchbay: HashMap::new() }
+        Self { look: Default::default(), view: Default::default(), meter_hz: 30, patchbay: HashMap::new() }
     }
 }
 
@@ -38,6 +40,7 @@ impl Prefs {
         let mut p = Prefs::default();
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return p };
         p.look = crate::look::Look::from_json(&v);
+        p.view = crate::layout::View::from_json(&v);
         if let Some(m) = v.get("meter_hz").and_then(|x| x.as_u64()) {
             p.meter_hz = (m as u32).clamp(5, 60);
         }
@@ -64,6 +67,7 @@ impl Prefs {
         let patchbay: serde_json::Map<String, serde_json::Value> = self.patchbay.iter().map(|(k, (x, y))| (k.clone(), serde_json::json!([x, y]))).collect();
         let mut obj = serde_json::Map::new();
         self.look.to_json(&mut obj);
+        self.view.to_json(&mut obj);
         obj.insert("meter_hz".into(), serde_json::json!(self.meter_hz));
         obj.insert("patchbay".into(), serde_json::Value::Object(patchbay));
         let v = serde_json::Value::Object(obj);

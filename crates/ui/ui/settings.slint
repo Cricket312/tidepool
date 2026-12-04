@@ -2,7 +2,8 @@
 
 import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Dropdown, Switch, Card, PrimaryButton, GhostButton, Field } from "widgets.slint";
+import { Dropdown, Switch, Card, PrimaryButton, GhostButton, Field, Chip } from "widgets.slint";
+import { Layout } from "layout.slint";
 import { Store } from "store.slint";
 import { PageHeader } from "pages.slint";
 
@@ -153,6 +154,66 @@ export component SettingsPage inherits VerticalLayout {
                         title: "Meter refresh rate";
                         hint: "Lower rates use less CPU and GPU. Audio processing is unaffected.";
                         Dropdown { width: 170px; items: Store.meter-rate-items; current: Store.meter-rate-current; selected(i) => { Store.meter-rate-selected(i); } }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s4;
+                    Text { text: "Interface"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    SettingRow {
+                        title: "Mode";
+                        hint: Layout.mode == 1 ? "Compact: the mixer only, with the channels chosen below as narrow strips." : Layout.mode == 2 ? "Vertical: inputs and outputs as rows, for portrait screens." : Layout.mode == 3 ? "Minimal: only the faders and mutes chosen below, in a small window." : "Standard: everything. Also in the top bar; each mode keeps its own window size and place.";
+                        Dropdown { width: 170px; items: Layout.mode-items; current: Layout.mode; selected(i) => { Layout.mode-selected(i); } }
+                    }
+                    SettingRow {
+                        title: "Performance mode";
+                        hint: "No animations, meters or live effect readings: the window uses the least CPU and GPU. Audio is unaffected.";
+                        VerticalLayout { alignment: center; Switch { on: Layout.performance; toggled => { Layout.performance-toggle(); } } }
+                    }
+                    SettingRow {
+                        title: "Strip width";
+                        hint: "Input strips in standard mode.";
+                        Dropdown { width: 170px; items: Layout.strip-width-items; current: Layout.strip-width-index; selected(i) => { Layout.strip-width-selected(i); } }
+                    }
+                    SettingRow {
+                        title: "Sidebar labels";
+                        VerticalLayout { alignment: center; Switch { on: Layout.nav-labels; toggled => { Layout.nav-labels-toggle(); } } }
+                    }
+                    SettingRow {
+                        title: "Sidebar pages";
+                        hint: "Mixer and Settings always stay.";
+                        HorizontalLayout {
+                            horizontal-stretch: 0;
+                            spacing: Theme.s1;
+                            for p in [{ n: 1, l: "Routing" }, { n: 6, l: "Record" }, { n: 7, l: "Macros" }, { n: 2, l: "Apps" }, { n: 3, l: "Audio" }, { n: 4, l: "Diagnostics" }] : VerticalLayout {
+                                alignment: center;
+                                Chip { label: p.l; height: 26px; min-width: 64px; on: Layout.nav-on[p.n]; clicked => { Layout.nav-toggle(p.n); } }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: Theme.s2;
+                        SettingRow {
+                            title: "Channels in compact and minimal modes";
+                            hint: "New channels appear in compact mode; minimal mode shows only what you pick.";
+                        }
+                        for r in Layout.shown-rows : Rectangle {
+                            height: 34px;
+                            border-radius: Theme.r-sm;
+                            background: Theme.card-hover;
+                            HorizontalLayout {
+                                padding-left: Theme.s2;
+                                padding-right: Theme.s1;
+                                spacing: Theme.s2;
+                                VerticalLayout { alignment: center; Rectangle { width: 4px; height: 18px; border-radius: 2px; background: r.color; } }
+                                Text { text: r.name; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: r.kind == 1 ? "Input" : "Output"; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; Chip { label: "Compact"; width: 70px; height: 24px; on: r.compact; clicked => { Layout.shown-toggle(r.kind, r.id, false); } } }
+                                VerticalLayout { alignment: center; Chip { label: "Minimal"; width: 70px; height: 24px; on: r.minimal; clicked => { Layout.shown-toggle(r.kind, r.id, true); } } }
+                            }
+                        }
                     }
                 }
             }

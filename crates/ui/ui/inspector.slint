@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Chip, ParamRow, Dropdown, Switch, SectionTitle, Icon, Card, PrimaryButton, GhostButton, NameEntry } from "widgets.slint";
 import { Store, BandHandle, ParamData } from "store.slint";
+import { Layout } from "layout.slint";
 
 // Interactive EQ graph: 20 Hz - 20 kHz (log) by ±18 dB. The curve and fill
 // paths are computed in Rust from the same biquad maths the engine runs.
@@ -236,7 +237,10 @@ component ParamList inherits VerticalLayout {
 
 export component InspectorPanel inherits Rectangle {
     callback close();
-    width: 340px;
+    // Under the rows (vertical mode): resized by its top edge, not its left.
+    in property <bool> bottom;
+    // The tallest it may be dragged to (the window leaves the rows some room).
+    in property <length> height-limit: 900px;
     background: Theme.panel;
     border-radius: Theme.r-lg;
     border-width: 1px;
@@ -278,508 +282,564 @@ export component InspectorPanel inherits Rectangle {
             Tab { label: "Routing"; active: Store.insp-tab == 2; horizontal-stretch: 1; clicked => { Store.insp-tab = 2; } }
         }
 
-        // ---- Effect chain ----
-        if Store.insp-tab == 3 : ScrollView {
+        // The tabs scroll when the panel is short (in vertical mode it sits
+        // under the rows, at a height of its own).
+        ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 alignment: start;
-                spacing: Theme.s2;
-                HorizontalLayout {
-                    spacing: Theme.s2;
-                    SectionTitle { text: "EFFECT CHAIN"; vertical-alignment: center; horizontal-stretch: 1; }
-                    Chip { label: Store.fx-bypass ? "Bypassed" : "Bypass"; on: Store.fx-bypass; on-color: Theme.warn; width: 72px; clicked => { Store.fx-bypass-toggle(); } }
-                }
-                Text {
-                    text: Store.fx-bypass ? "The whole chain is skipped: you hear the unprocessed sound." : "Processed from top to bottom. Bypass compares with the unprocessed sound.";
-                    color: Theme.text-3;
-                    font-size: Theme.f-xs;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: Theme.s2;
-                    Dropdown {
-                        horizontal-stretch: 1;
-                        placeholder: "Load a chain preset…";
-                        items: Store.fx-chain-presets;
-                        current: -1;
-                        selected(i) => { Store.fx-chain-preset(i); }
-                    }
-                    GhostButton { label: "Save chain…"; clicked => { Store.fx-save-start(2); } }
-                }
-                if Store.fx-chain-confirm != "" : Rectangle {
-                    border-radius: Theme.r-sm;
-                    background: Theme.card;
-                    border-width: 1px;
-                    border-color: Theme.warn;
-                    VerticalLayout {
-                        padding: Theme.s2;
-                        spacing: Theme.s2;
-                        Text { text: Store.fx-chain-confirm; color: Theme.text; font-size: Theme.f-sm; wrap: word-wrap; }
-                        HorizontalLayout {
-                            spacing: Theme.s2;
-                            alignment: end;
-                            GhostButton { label: "Cancel"; clicked => { Store.fx-chain-confirmed(false); } }
-                            PrimaryButton { label: "Replace"; clicked => { Store.fx-chain-confirmed(true); } }
-                        }
-                    }
-                }
-                if Store.fx-saving == 2 : NameEntry {
-                    initial: Store.fx-save-name;
-                    placeholder: "Chain preset name";
-                    save(n) => { Store.fx-save(n); }
-                    cancel => { Store.fx-save-cancel(); }
-                }
-                if Store.fx-preset-note != "" : Text { text: Store.fx-preset-note; color: Theme.accent; font-size: Theme.f-xs; wrap: word-wrap; }
-                if Store.fx-chain-latency != "" : Text { text: Store.fx-chain-latency; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                for r in Store.fx-rows : Rectangle {
-                    height: 40px;
-                    border-radius: Theme.r-sm;
-                    background: r.selected ? Theme.raised : row-ta.has-hover ? Theme.card-hover : Theme.card;
-                    border-width: 1px;
-                    border-color: r.selected ? Theme.accent : Theme.border;
-                    // Drag a row up or down to move the effect (rows are 48 px apart).
-                    row-ta := TouchArea {
-                        property <bool> dragging;
-                        mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
-                        clicked => { Store.fx-select(r.id); }
-                        moved => {
-                            if self.pressed && (self.dragging || abs(self.mouse-y - self.pressed-y) > 6px) {
-                                self.dragging = true;
-                                Store.fx-drag(r.id, (self.mouse-y - self.pressed-y) / 48px);
-                            }
-                        }
-                        pointer-event(e) => {
-                            if e.kind == PointerEventKind.up && self.dragging {
-                                self.dragging = false;
-                                Store.fx-drop(r.id);
-                            }
-                        }
-                    }
-                    // Where a dragged effect would land.
-                    if r.drop-mark == 1 : Rectangle { y: -5px; height: 2px; background: Theme.accent; }
-                    if r.drop-mark == 2 : Rectangle { y: parent.height + 3px; height: 2px; background: Theme.accent; }
-                    HorizontalLayout {
-                        padding-left: Theme.s2;
-                        padding-right: 4px;
-                        spacing: 6px;
-                        VerticalLayout { alignment: center; Switch { on: r.on; toggled => { Store.fx-toggle(r.id); } } }
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            Text { text: r.name; color: r.on ? Theme.text : Theme.text-2; font-size: Theme.f-md; font-weight: 600; overflow: elide; }
-                            Text { text: r.summary; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
-                        }
-                        VerticalLayout { alignment: center; IconButton { icon: Icons.up; clicked => { Store.fx-move(r.id, -1); } } }
-                        VerticalLayout { alignment: center; IconButton { icon: Icons.down; clicked => { Store.fx-move(r.id, 1); } } }
-                        VerticalLayout { alignment: center; IconButton { icon: Icons.copy; clicked => { Store.fx-duplicate(r.id); } } }
-                        VerticalLayout { alignment: center; IconButton { icon: Icons.close; clicked => { Store.fx-remove(r.id); } } }
-                    }
-                }
-                Dropdown {
-                    placeholder: "+ Add effect";
-                    items: Store.fx-types;
-                    current: -1;
-                    selected(i) => { Store.fx-add(i); }
-                }
-                // Adding a VST3 plugin: pick one from the last scan.
-                if Store.plug-picking : Card {
-                    VerticalLayout {
-                        padding: Theme.s3;
-                        spacing: Theme.s2;
-                        HorizontalLayout {
-                            spacing: Theme.s2;
-                            Text { text: "Add a VST3 plugin"; color: Theme.text; font-size: Theme.f-lg; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
-                            GhostButton { label: Store.plug-scanning ? "Scanning…" : "Scan again"; clicked => { Store.plug-scan(); } }
-                            GhostButton { label: "Cancel"; clicked => { Store.plug-cancel(); } }
-                        }
-                        if Store.plug-note != "" : Text { text: Store.plug-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                        for c[i] in Store.plug-choices : Rectangle {
-                            height: 32px;
-                            border-radius: Theme.r-sm;
-                            background: pick-ta.has-hover ? Theme.card-hover : Theme.raised;
-                            pick-ta := TouchArea { mouse-cursor: pointer; clicked => { Store.plug-pick(i); } }
-                            HorizontalLayout {
-                                padding-left: Theme.s2;
-                                padding-right: Theme.s2;
-                                Text { text: c; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; }
-                            }
-                        }
-                    }
-                }
-                if Store.fx-has-sel : Card {
-                    VerticalLayout {
-                        padding: Theme.s3;
-                        spacing: Theme.s3;
-                        Text { text: Store.fx-sel-title; color: Theme.text; font-size: Theme.f-lg; font-weight: 650; }
-                        if Store.fx-sel-hint != "" : Text { text: Store.fx-sel-hint; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                        // A plugin: whether it runs, its own window, restart.
-                        if Store.fx-plugin-show : VerticalLayout {
-                            spacing: Theme.s2;
-                            HorizontalLayout {
-                                spacing: 6px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 9px;
-                                        height: 9px;
-                                        border-radius: 4.5px;
-                                        background: Store.fx-plugin-run == 1 ? Theme.ok : Store.fx-plugin-run == 2 ? Theme.danger : Theme.text-3;
-                                    }
-                                }
-                                Text { text: Store.fx-plugin-status; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
-                            }
-                            HorizontalLayout {
-                                spacing: Theme.s2;
-                                alignment: start;
-                                if Store.fx-plugin-editor : PrimaryButton { label: "Open plugin window"; clicked => { Store.fx-plugin-open(); } }
-                                if Store.fx-plugin-run == 2 : GhostButton { label: "Restart"; clicked => { Store.fx-plugin-restart(); } }
-                            }
-                            if Store.fx-plugin-note != "" : Text { text: Store.fx-plugin-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                        }
-                        // Live readings.
-                        if Store.fx-show-gr || Store.fx-active != 0 || Store.fx-gain-text != "" || Store.fx-level-text != "" : HorizontalLayout {
-                            spacing: Theme.s3;
-                            if Store.fx-active != 0 : HorizontalLayout {
-                                spacing: 6px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Store.fx-active == 2 ? Theme.ok : Theme.text-3; }
-                                }
-                                Text { text: Store.fx-active-text; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
-                            }
-                            if Store.fx-show-gr : HorizontalLayout {
-                                spacing: 6px;
-                                horizontal-stretch: 1;
-                                Text { text: "Reduction"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
-                                VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 1;
-                                    Rectangle {
-                                        height: 8px;
-                                        border-radius: 4px;
-                                        background: Theme.track;
-                                        clip: true;
-                                        // Reduction grows from the right, like a gain-reduction meter.
-                                        Rectangle {
-                                            x: parent.width * (1 - Store.fx-gr-norm);
-                                            width: parent.width * Store.fx-gr-norm;
-                                            background: Theme.warn;
-                                        }
-                                    }
-                                }
-                                Text { text: Store.fx-gr-text; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; width: 58px; horizontal-alignment: right; }
-                            }
-                            if !Store.fx-show-gr : Rectangle { horizontal-stretch: 1; }
-                            if Store.fx-gain-text != "" : Text { text: Store.fx-gain-text; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; }
-                            if Store.fx-level-text != "" : Text { text: Store.fx-level-text; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; }
-                        }
-                        if Store.fx-graph == 1 : TransferGraph { height: 140px; }
-                        if Store.fx-graph == 2 : ResponseGraph { height: 120px; }
-                        HorizontalLayout {
-                            spacing: Theme.s2;
-                            if Store.fx-effect-presets.length > 0 : Dropdown {
-                                horizontal-stretch: 1;
-                                placeholder: "Load a preset…";
-                                items: Store.fx-effect-presets;
-                                current: -1;
-                                selected(i) => { Store.fx-effect-preset(i); }
-                            }
-                            if Store.fx-effect-presets.length == 0 : Rectangle { horizontal-stretch: 1; }
-                            GhostButton { label: "Save preset…"; clicked => { Store.fx-save-start(1); } }
-                        }
-                        if Store.fx-saving == 1 : NameEntry {
-                            initial: Store.fx-save-name;
-                            placeholder: "Preset name";
-                            save(n) => { Store.fx-save(n); }
-                            cancel => { Store.fx-save-cancel(); }
-                        }
-                        if Store.fx-key-show : VerticalLayout {
-                            spacing: Theme.s1;
-                            HorizontalLayout {
-                                spacing: Theme.s2;
-                                Text { text: "Key (sidechain)"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
-                                Dropdown { width: 150px; items: Store.fx-key-choices; current: Store.fx-key-index; selected(i) => { Store.fx-key(i); } }
-                            }
-                            if Store.fx-key-note != "" : Text { text: Store.fx-key-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                        }
-                        ParamRow {
-                            label: "Mix (processed share)";
-                            value-text: Store.fx-sel-mix-text;
-                            value: Store.fx-sel-mix-norm;
-                            default-value: 1.0;
-                            changed(v) => { Store.fx-mix(v); }
-                        }
-                        for p in Store.fx-params : VerticalLayout {
-                            if p.kind == 0 : ParamRow {
-                                label: p.label;
-                                value-text: p.text;
-                                value: p.norm;
-                                default-value: p.default-norm;
-                                changed(v) => { Store.fx-param(p.key, v); }
-                            }
-                            if p.kind == 1 : HorizontalLayout {
-                                spacing: Theme.s2;
-                                Text { text: p.label; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
-                                Switch { on: p.on; toggled => { Store.fx-param-switch(p.key); } }
-                            }
-                            if p.kind == 2 : HorizontalLayout {
-                                spacing: Theme.s2;
-                                Text { text: p.label; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
-                                Dropdown { width: 130px; items: p.choices; current: p.choice; selected(i) => { Store.fx-param-choice(p.key, i); } }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+                spacing: Theme.s3;
 
-        // ---- Equalizer ----
-        if Store.insp-tab == 0 || (!Store.insp-is-strip && Store.insp-tab == 1) : VerticalLayout {
-            alignment: start;
-            vertical-stretch: 0;
-            spacing: Theme.s3;
-            HorizontalLayout {
-                spacing: Theme.s2;
-                SectionTitle { text: "PARAMETRIC EQ"; vertical-alignment: center; horizontal-stretch: 1; }
-                Switch { on: Store.eq-on; toggled => { Store.eq-toggle(); } }
-            }
-            EqGraph { height: 190px; }
-            HorizontalLayout {
-                spacing: 4px;
-                for b[i] in Store.bands : Chip {
-                    label: b.label;
-                    on: i == Store.selected-band;
-                    on-color: b.color;
-                    horizontal-stretch: 1;
-                    clicked => { Store.band-select(i); }
-                }
-            }
-            Card {
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s3;
+                // ---- Effect chain ----
+                if Store.insp-tab == 3 : VerticalLayout {
+                    alignment: start;
+                    spacing: Theme.s2;
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        SectionTitle { text: "EFFECT CHAIN"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Chip { label: Store.fx-bypass ? "Bypassed" : "Bypass"; on: Store.fx-bypass; on-color: Theme.warn; width: 72px; clicked => { Store.fx-bypass-toggle(); } }
+                    }
+                    Text {
+                        text: Store.fx-bypass ? "The whole chain is skipped: you hear the unprocessed sound." : "Processed from top to bottom. Bypass compares with the unprocessed sound.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-xs;
+                        wrap: word-wrap;
+                    }
                     HorizontalLayout {
                         spacing: Theme.s2;
                         Dropdown {
                             horizontal-stretch: 1;
-                            items: Store.band-types;
-                            current: Store.band-type;
-                            selected(i) => { Store.band-type-selected(i); }
+                            placeholder: "Load a chain preset…";
+                            items: Store.fx-chain-presets;
+                            current: -1;
+                            selected(i) => { Store.fx-chain-preset(i); }
                         }
-                        VerticalLayout {
-                            alignment: center;
-                            Switch { on: Store.band-enabled; toggled => { Store.band-toggle(); } }
-                        }
+                        GhostButton { label: "Save chain…"; clicked => { Store.fx-save-start(2); } }
                     }
-                    ParamList { params: Store.band-params; tint: Store.insp-color; }
-                }
-            }
-            Text {
-                text: "Drag points to set frequency and gain. Scroll on a point to change Q.";
-                color: Theme.text-3;
-                font-size: Theme.f-xs;
-                wrap: word-wrap;
-            }
-        }
-
-        // ---- Dynamics ----
-        if Store.insp-tab == 1 && Store.insp-is-strip : VerticalLayout {
-            alignment: start;
-            vertical-stretch: 0;
-            spacing: Theme.s3;
-            Card {
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s3;
-                    HorizontalLayout {
-                        spacing: Theme.s2;
-                        Text { text: "Noise gate"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; }
+                    if Store.fx-chain-confirm != "" : Rectangle {
+                        border-radius: Theme.r-sm;
+                        background: Theme.card;
+                        border-width: 1px;
+                        border-color: Theme.warn;
                         VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: Store.gate-on && Store.gate-open ? Theme.ok : Theme.track;
+                            padding: Theme.s2;
+                            spacing: Theme.s2;
+                            Text { text: Store.fx-chain-confirm; color: Theme.text; font-size: Theme.f-sm; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                alignment: end;
+                                GhostButton { label: "Cancel"; clicked => { Store.fx-chain-confirmed(false); } }
+                                PrimaryButton { label: "Replace"; clicked => { Store.fx-chain-confirmed(true); } }
                             }
                         }
-                        Rectangle { horizontal-stretch: 1; }
-                        Switch { on: Store.gate-on; toggled => { Store.gate-toggle(); } }
                     }
-                    ParamList { params: Store.gate-params; tint: Store.insp-color; }
-                }
-            }
-            Card {
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s3;
-                    HorizontalLayout {
-                        spacing: Theme.s2;
-                        Text { text: "Compressor"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { on: Store.comp-on; toggled => { Store.comp-toggle(); } }
+                    if Store.fx-saving == 2 : NameEntry {
+                        initial: Store.fx-save-name;
+                        placeholder: "Chain preset name";
+                        save(n) => { Store.fx-save(n); }
+                        cancel => { Store.fx-save-cancel(); }
                     }
-                    // Gain reduction meter (0 to -24 dB, grows from the left).
-                    VerticalLayout {
-                        spacing: 3px;
+                    if Store.fx-preset-note != "" : Text { text: Store.fx-preset-note; color: Theme.accent; font-size: Theme.f-xs; wrap: word-wrap; }
+                    if Store.fx-chain-latency != "" : Text { text: Store.fx-chain-latency; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                    for r in Store.fx-rows : Rectangle {
+                        height: 40px;
+                        border-radius: Theme.r-sm;
+                        background: r.selected ? Theme.raised : row-ta.has-hover ? Theme.card-hover : Theme.card;
+                        border-width: 1px;
+                        border-color: r.selected ? Theme.accent : Theme.border;
+                        // Drag a row up or down to move the effect (rows are 48 px apart).
+                        row-ta := TouchArea {
+                            property <bool> dragging;
+                            mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
+                            clicked => { Store.fx-select(r.id); }
+                            moved => {
+                                if self.pressed && (self.dragging || abs(self.mouse-y - self.pressed-y) > 6px) {
+                                    self.dragging = true;
+                                    Store.fx-drag(r.id, (self.mouse-y - self.pressed-y) / 48px);
+                                }
+                            }
+                            pointer-event(e) => {
+                                if e.kind == PointerEventKind.up && self.dragging {
+                                    self.dragging = false;
+                                    Store.fx-drop(r.id);
+                                }
+                            }
+                        }
+                        // Where a dragged effect would land.
+                        if r.drop-mark == 1 : Rectangle { y: -5px; height: 2px; background: Theme.accent; }
+                        if r.drop-mark == 2 : Rectangle { y: parent.height + 3px; height: 2px; background: Theme.accent; }
                         HorizontalLayout {
-                            Text { text: "Gain reduction"; color: Theme.text-3; font-size: Theme.f-xs; horizontal-stretch: 1; }
-                            Text { text: Store.comp-gr-text; color: Theme.text-2; font-size: Theme.f-xs; }
+                            padding-left: Theme.s2;
+                            padding-right: 4px;
+                            spacing: 6px;
+                            VerticalLayout { alignment: center; Switch { on: r.on; toggled => { Store.fx-toggle(r.id); } } }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text { text: r.name; color: r.on ? Theme.text : Theme.text-2; font-size: Theme.f-md; font-weight: 600; overflow: elide; }
+                                Text { text: r.summary; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
+                            }
+                            VerticalLayout { alignment: center; IconButton { icon: Icons.up; clicked => { Store.fx-move(r.id, -1); } } }
+                            VerticalLayout { alignment: center; IconButton { icon: Icons.down; clicked => { Store.fx-move(r.id, 1); } } }
+                            VerticalLayout { alignment: center; IconButton { icon: Icons.copy; clicked => { Store.fx-duplicate(r.id); } } }
+                            VerticalLayout { alignment: center; IconButton { icon: Icons.close; clicked => { Store.fx-remove(r.id); } } }
                         }
-                        Rectangle {
-                            height: 6px;
-                            border-radius: 3px;
-                            background: Theme.track;
-                            Rectangle {
-                                x: 0;
-                                width: Store.comp-gr * parent.width;
-                                border-radius: 3px;
-                                background: Theme.warn;
+                    }
+                    Dropdown {
+                        placeholder: "+ Add effect";
+                        items: Store.fx-types;
+                        current: -1;
+                        selected(i) => { Store.fx-add(i); }
+                    }
+                    // Adding a VST3 plugin: pick one from the last scan.
+                    if Store.plug-picking : Card {
+                        VerticalLayout {
+                            padding: Theme.s3;
+                            spacing: Theme.s2;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Text { text: "Add a VST3 plugin"; color: Theme.text; font-size: Theme.f-lg; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; }
+                                GhostButton { label: Store.plug-scanning ? "Scanning…" : "Scan again"; clicked => { Store.plug-scan(); } }
+                                GhostButton { label: "Cancel"; clicked => { Store.plug-cancel(); } }
+                            }
+                            if Store.plug-note != "" : Text { text: Store.plug-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                            for c[i] in Store.plug-choices : Rectangle {
+                                height: 32px;
+                                border-radius: Theme.r-sm;
+                                background: pick-ta.has-hover ? Theme.card-hover : Theme.raised;
+                                pick-ta := TouchArea { mouse-cursor: pointer; clicked => { Store.plug-pick(i); } }
+                                HorizontalLayout {
+                                    padding-left: Theme.s2;
+                                    padding-right: Theme.s2;
+                                    Text { text: c; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; }
+                                }
                             }
                         }
                     }
-                    ParamList { params: Store.comp-params; tint: Store.insp-color; }
-                }
-            }
-        }
-
-        // ---- Strip routing: level, delay, pre/post, channels per route ----
-        if Store.insp-tab == 2 && Store.insp-is-strip : VerticalLayout {
-            alignment: start;
-            vertical-stretch: 0;
-            spacing: Theme.s3;
-            SectionTitle { text: "ROUTES"; }
-            Text {
-                text: Store.route-hint;
-                color: Theme.text-3;
-                font-size: Theme.f-xs;
-                wrap: word-wrap;
-            }
-            for r in Store.route-rows : Card {
-                VerticalLayout {
-                    padding: Theme.s2;
-                    spacing: 6px;
-                    HorizontalLayout {
-                        spacing: Theme.s2;
-                        VerticalLayout { alignment: center; Rectangle { width: 4px; height: 16px; border-radius: 2px; background: r.color; } }
-                        Text { text: r.label + (r.auto ? "  (mix-minus)" : ""); color: Theme.text; font-size: Theme.f-md; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                        if !r.auto : Chip { label: r.pre ? "Pre" : "Post"; on: r.pre; width: 48px; clicked => { Store.route-pre(r.bus-id); } }
-                        if !r.auto : Dropdown {
-                            width: 92px;
-                            items: ["Stereo", "Mono", "Left", "Right", "Swap L/R"];
-                            current: r.channels;
-                            selected(i) => { Store.route-channels(r.bus-id, i); }
+                    if Store.fx-has-sel : Card {
+                        VerticalLayout {
+                            padding: Theme.s3;
+                            spacing: Theme.s3;
+                            Text { text: Store.fx-sel-title; color: Theme.text; font-size: Theme.f-lg; font-weight: 650; }
+                            if Store.fx-sel-hint != "" : Text { text: Store.fx-sel-hint; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                            // A plugin: whether it runs, its own window, restart.
+                            if Store.fx-plugin-show : VerticalLayout {
+                                spacing: Theme.s2;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 9px;
+                                            height: 9px;
+                                            border-radius: 4.5px;
+                                            background: Store.fx-plugin-run == 1 ? Theme.ok : Store.fx-plugin-run == 2 ? Theme.danger : Theme.text-3;
+                                        }
+                                    }
+                                    Text { text: Store.fx-plugin-status; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    spacing: Theme.s2;
+                                    alignment: start;
+                                    if Store.fx-plugin-editor : PrimaryButton { label: "Open plugin window"; clicked => { Store.fx-plugin-open(); } }
+                                    if Store.fx-plugin-run == 2 : GhostButton { label: "Restart"; clicked => { Store.fx-plugin-restart(); } }
+                                }
+                                if Store.fx-plugin-note != "" : Text { text: Store.fx-plugin-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                            }
+                            // Live readings.
+                            if Store.fx-show-gr || Store.fx-active != 0 || Store.fx-gain-text != "" || Store.fx-level-text != "" : HorizontalLayout {
+                                spacing: Theme.s3;
+                                if Store.fx-active != 0 : HorizontalLayout {
+                                    spacing: 6px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Store.fx-active == 2 ? Theme.ok : Theme.text-3; }
+                                    }
+                                    Text { text: Store.fx-active-text; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
+                                }
+                                if Store.fx-show-gr : HorizontalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+                                    Text { text: "Reduction"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Rectangle {
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: Theme.track;
+                                            clip: true;
+                                            // Reduction grows from the right, like a gain-reduction meter.
+                                            Rectangle {
+                                                x: parent.width * (1 - Store.fx-gr-norm);
+                                                width: parent.width * Store.fx-gr-norm;
+                                                background: Theme.warn;
+                                            }
+                                        }
+                                    }
+                                    Text { text: Store.fx-gr-text; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; width: 58px; horizontal-alignment: right; }
+                                }
+                                if !Store.fx-show-gr : Rectangle { horizontal-stretch: 1; }
+                                if Store.fx-gain-text != "" : Text { text: Store.fx-gain-text; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; }
+                                if Store.fx-level-text != "" : Text { text: Store.fx-level-text; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; }
+                            }
+                            if Store.fx-graph == 1 : TransferGraph { height: 140px; }
+                            if Store.fx-graph == 2 : ResponseGraph { height: 120px; }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                if Store.fx-effect-presets.length > 0 : Dropdown {
+                                    horizontal-stretch: 1;
+                                    placeholder: "Load a preset…";
+                                    items: Store.fx-effect-presets;
+                                    current: -1;
+                                    selected(i) => { Store.fx-effect-preset(i); }
+                                }
+                                if Store.fx-effect-presets.length == 0 : Rectangle { horizontal-stretch: 1; }
+                                GhostButton { label: "Save preset…"; clicked => { Store.fx-save-start(1); } }
+                            }
+                            if Store.fx-saving == 1 : NameEntry {
+                                initial: Store.fx-save-name;
+                                placeholder: "Preset name";
+                                save(n) => { Store.fx-save(n); }
+                                cancel => { Store.fx-save-cancel(); }
+                            }
+                            if Store.fx-key-show : VerticalLayout {
+                                spacing: Theme.s1;
+                                HorizontalLayout {
+                                    spacing: Theme.s2;
+                                    Text { text: "Key (sidechain)"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Dropdown { width: 150px; items: Store.fx-key-choices; current: Store.fx-key-index; selected(i) => { Store.fx-key(i); } }
+                                }
+                                if Store.fx-key-note != "" : Text { text: Store.fx-key-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                            }
+                            ParamRow {
+                                label: "Mix (processed share)";
+                                value-text: Store.fx-sel-mix-text;
+                                value: Store.fx-sel-mix-norm;
+                                default-value: 1.0;
+                                changed(v) => { Store.fx-mix(v); }
+                            }
+                            for p in Store.fx-params : VerticalLayout {
+                                if p.kind == 0 : ParamRow {
+                                    label: p.label;
+                                    value-text: p.text;
+                                    value: p.norm;
+                                    default-value: p.default-norm;
+                                    changed(v) => { Store.fx-param(p.key, v); }
+                                }
+                                if p.kind == 1 : HorizontalLayout {
+                                    spacing: Theme.s2;
+                                    Text { text: p.label; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Switch { on: p.on; toggled => { Store.fx-param-switch(p.key); } }
+                                }
+                                if p.kind == 2 : HorizontalLayout {
+                                    spacing: Theme.s2;
+                                    Text { text: p.label; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Dropdown { width: 130px; items: p.choices; current: p.choice; selected(i) => { Store.fx-param-choice(p.key, i); } }
+                                }
+                            }
                         }
                     }
-                    if !r.auto && r.surround : HorizontalLayout {
+                }
+
+                // ---- Equalizer ----
+                if Store.insp-tab == 0 || (!Store.insp-is-strip && Store.insp-tab == 1) : VerticalLayout {
+                    alignment: start;
+                    vertical-stretch: 0;
+                    spacing: Theme.s3;
+                    HorizontalLayout {
                         spacing: Theme.s2;
-                        Text { text: "Speakers"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
-                        Dropdown { width: 150px; items: Store.route-positions; current: r.position; selected(i) => { Store.route-position(r.bus-id, i); } }
+                        SectionTitle { text: "PARAMETRIC EQ"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { on: Store.eq-on; toggled => { Store.eq-toggle(); } }
                     }
-                    if !r.auto : ParamRow {
-                        label: "Level";
-                        value-text: r.level-text;
-                        value: r.level-norm;
-                        default-value: 0.8333;
-                        fill-color: r.color;
-                        changed(v) => { Store.route-level(r.bus-id, v); }
+                    EqGraph { height: 190px; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        for b[i] in Store.bands : Chip {
+                            label: b.label;
+                            on: i == Store.selected-band;
+                            on-color: b.color;
+                            horizontal-stretch: 1;
+                            clicked => { Store.band-select(i); }
+                        }
                     }
-                    if !r.auto : ParamRow {
-                        label: "Delay";
-                        value-text: r.delay-text;
-                        value: r.delay-norm;
+                    Card {
+                        VerticalLayout {
+                            padding: Theme.s3;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Dropdown {
+                                    horizontal-stretch: 1;
+                                    items: Store.band-types;
+                                    current: Store.band-type;
+                                    selected(i) => { Store.band-type-selected(i); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Switch { on: Store.band-enabled; toggled => { Store.band-toggle(); } }
+                                }
+                            }
+                            ParamList { params: Store.band-params; tint: Store.insp-color; }
+                        }
+                    }
+                    Text {
+                        text: "Drag points to set frequency and gain. Scroll on a point to change Q.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-xs;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // ---- Dynamics ----
+                if Store.insp-tab == 1 && Store.insp-is-strip : VerticalLayout {
+                    alignment: start;
+                    vertical-stretch: 0;
+                    spacing: Theme.s3;
+                    Card {
+                        VerticalLayout {
+                            padding: Theme.s3;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Text { text: "Noise gate"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: Store.gate-on && Store.gate-open ? Theme.ok : Theme.track;
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                Switch { on: Store.gate-on; toggled => { Store.gate-toggle(); } }
+                            }
+                            ParamList { params: Store.gate-params; tint: Store.insp-color; }
+                        }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding: Theme.s3;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Text { text: "Compressor"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                Switch { on: Store.comp-on; toggled => { Store.comp-toggle(); } }
+                            }
+                            // Gain reduction meter (0 to -24 dB, grows from the left).
+                            VerticalLayout {
+                                spacing: 3px;
+                                HorizontalLayout {
+                                    Text { text: "Gain reduction"; color: Theme.text-3; font-size: Theme.f-xs; horizontal-stretch: 1; }
+                                    Text { text: Store.comp-gr-text; color: Theme.text-2; font-size: Theme.f-xs; }
+                                }
+                                Rectangle {
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: Theme.track;
+                                    Rectangle {
+                                        x: 0;
+                                        width: Store.comp-gr * parent.width;
+                                        border-radius: 3px;
+                                        background: Theme.warn;
+                                    }
+                                }
+                            }
+                            ParamList { params: Store.comp-params; tint: Store.insp-color; }
+                        }
+                    }
+                }
+
+                // ---- Strip routing: level, delay, pre/post, channels per route ----
+                if Store.insp-tab == 2 && Store.insp-is-strip : VerticalLayout {
+                    alignment: start;
+                    vertical-stretch: 0;
+                    spacing: Theme.s3;
+                    SectionTitle { text: "ROUTES"; }
+                    Text {
+                        text: Store.route-hint;
+                        color: Theme.text-3;
+                        font-size: Theme.f-xs;
+                        wrap: word-wrap;
+                    }
+                    for r in Store.route-rows : Card {
+                        VerticalLayout {
+                            padding: Theme.s2;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                VerticalLayout { alignment: center; Rectangle { width: 4px; height: 16px; border-radius: 2px; background: r.color; } }
+                                Text { text: r.label + (r.auto ? "  (mix-minus)" : ""); color: Theme.text; font-size: Theme.f-md; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                if !r.auto : Chip { label: r.pre ? "Pre" : "Post"; on: r.pre; width: 48px; clicked => { Store.route-pre(r.bus-id); } }
+                                if !r.auto : Dropdown {
+                                    width: 92px;
+                                    items: ["Stereo", "Mono", "Left", "Right", "Swap L/R"];
+                                    current: r.channels;
+                                    selected(i) => { Store.route-channels(r.bus-id, i); }
+                                }
+                            }
+                            if !r.auto && r.surround : HorizontalLayout {
+                                spacing: Theme.s2;
+                                Text { text: "Speakers"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                                Dropdown { width: 150px; items: Store.route-positions; current: r.position; selected(i) => { Store.route-position(r.bus-id, i); } }
+                            }
+                            if !r.auto : ParamRow {
+                                label: "Level";
+                                value-text: r.level-text;
+                                value: r.level-norm;
+                                default-value: 0.8333;
+                                fill-color: r.color;
+                                changed(v) => { Store.route-level(r.bus-id, v); }
+                            }
+                            if !r.auto : ParamRow {
+                                label: "Delay";
+                                value-text: r.delay-text;
+                                value: r.delay-norm;
+                                default-value: 0;
+                                fill-color: r.color;
+                                changed(v) => { Store.route-delay(r.bus-id, v); }
+                            }
+                        }
+                    }
+                    if Store.route-rows.length == 0 : Text {
+                        text: "This strip isn't routed to any bus yet. Turn on a bus button on the strip first.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-sm;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // ---- Bus routing: submix sends, mix-minus, output delay, mono ----
+                if Store.insp-tab == 2 && !Store.insp-is-strip : VerticalLayout {
+                    alignment: start;
+                    vertical-stretch: 0;
+                    spacing: Theme.s3;
+                    Text {
+                        text: Store.bus-route-hint;
+                        color: Theme.text-3;
+                        font-size: Theme.f-xs;
+                        wrap: word-wrap;
+                    }
+                    SectionTitle { text: "SEND TO OTHER BUSES"; }
+                    for s in Store.bus-sends : VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            Chip { label: s.label; on: s.on; on-color: s.color; horizontal-stretch: 1; clicked => { Store.bus-send-toggle(s.bus-id); } }
+                        }
+                        if s.on : ParamRow {
+                            label: "Level";
+                            value-text: s.level-text;
+                            value: s.level-norm;
+                            default-value: 0.8333;
+                            fill-color: s.color;
+                            changed(v) => { Store.bus-send-level(s.bus-id, v); }
+                        }
+                    }
+                    if Store.bus-sends.length == 0 : Text { text: "Add another bus to create a submix."; color: Theme.text-3; font-size: Theme.f-sm; }
+                    SectionTitle { text: "MIX-MINUS"; }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Text {
+                            text: "Every strip feeds this bus, except the ones you switch off below (e.g. everything except Discord, for Discord's own input).";
+                            color: Theme.text-2;
+                            font-size: Theme.f-sm;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout { alignment: center; Switch { on: Store.mm-on; toggled => { Store.mm-toggle(); } } }
+                    }
+                    if Store.mm-on : HorizontalLayout {
+                        spacing: 4px;
+                        for m in Store.mm-strips : Chip { label: m.name; on: m.included; on-color: m.color; clicked => { Store.mm-strip-toggle(m.strip-id); } }
+                    }
+                    SectionTitle { text: "OUTPUT"; }
+                    ParamRow {
+                        label: "Sync delay";
+                        value-text: Store.bus-delay-text;
+                        value: Store.bus-delay-norm;
                         default-value: 0;
-                        fill-color: r.color;
-                        changed(v) => { Store.route-delay(r.bus-id, v); }
+                        fill-color: Store.insp-color;
+                        changed(v) => { Store.bus-delay(v); }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Text { text: "Channels"; color: Theme.text; font-size: Theme.f-md; }
+                            Text { text: Store.bus-surround ? "Surround: each route picks its speakers (Inputs → Routing). Effects and Mono are for stereo outputs; meters and recordings show the stereo downmix." : "Stereo, or surround for 4, 6 or 8 speakers."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        VerticalLayout { alignment: center; Dropdown { width: 130px; items: Store.bus-layouts; current: Store.bus-layout; selected(i) => { Store.bus-layout-set(i); } } }
+                    }
+                    if !Store.bus-surround : HorizontalLayout {
+                        spacing: Theme.s3;
+                        Text { text: "Mono"; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { on: Store.bus-mono; toggled => { Store.bus-mono-toggle(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Text { text: "Keep inputs in sync"; color: Theme.text; font-size: Theme.f-md; }
+                            Text { text: "Inputs whose effects add less delay (noise suppression, a limiter) wait for the slowest, so they stay lined up here."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        VerticalLayout { alignment: center; Switch { on: Store.bus-align; toggled => { Store.bus-align-toggle(); } } }
                     }
                 }
             }
-            if Store.route-rows.length == 0 : Text {
-                text: "This strip isn't routed to any bus yet. Turn on a bus button on the strip first.";
-                color: Theme.text-3;
-                font-size: Theme.f-sm;
-                wrap: word-wrap;
+        }
+    }
+
+    // Drag the left edge (the top edge under the rows) to resize; kept with
+    // the window's preferences. Measured in window coordinates, so the edge
+    // moves with the pointer.
+    if !root.bottom : Rectangle {
+        x: 0;
+        width: 6px;
+        property <length> start-width;
+        property <length> start-x;
+        background: rta.has-hover || rta.pressed ? Theme.accent.with-alpha(0.35) : transparent;
+        rta := TouchArea {
+            mouse-cursor: ew-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    parent.start-width = Layout.inspector-width;
+                    parent.start-x = self.absolute-position.x + self.mouse-x;
+                }
+                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                    Layout.inspector-resized();
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    Layout.inspector-width = clamp(parent.start-width - (self.absolute-position.x + self.mouse-x - parent.start-x), 300px, 640px);
+                }
             }
         }
-
-        // ---- Bus routing: submix sends, mix-minus, output delay, mono ----
-        if Store.insp-tab == 2 && !Store.insp-is-strip : VerticalLayout {
-            alignment: start;
-            vertical-stretch: 0;
-            spacing: Theme.s3;
-            Text {
-                text: Store.bus-route-hint;
-                color: Theme.text-3;
-                font-size: Theme.f-xs;
-                wrap: word-wrap;
-            }
-            SectionTitle { text: "SEND TO OTHER BUSES"; }
-            for s in Store.bus-sends : VerticalLayout {
-                spacing: 4px;
-                HorizontalLayout {
-                    spacing: Theme.s2;
-                    Chip { label: s.label; on: s.on; on-color: s.color; horizontal-stretch: 1; clicked => { Store.bus-send-toggle(s.bus-id); } }
+    }
+    if root.bottom : Rectangle {
+        y: 0;
+        height: 6px;
+        property <length> start-height;
+        property <length> start-y;
+        background: hta.has-hover || hta.pressed ? Theme.accent.with-alpha(0.35) : transparent;
+        hta := TouchArea {
+            mouse-cursor: ns-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    parent.start-height = Layout.inspector-height;
+                    parent.start-y = self.absolute-position.y + self.mouse-y;
                 }
-                if s.on : ParamRow {
-                    label: "Level";
-                    value-text: s.level-text;
-                    value: s.level-norm;
-                    default-value: 0.8333;
-                    fill-color: s.color;
-                    changed(v) => { Store.bus-send-level(s.bus-id, v); }
+                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                    Layout.inspector-resized();
                 }
             }
-            if Store.bus-sends.length == 0 : Text { text: "Add another bus to create a submix."; color: Theme.text-3; font-size: Theme.f-sm; }
-            SectionTitle { text: "MIX-MINUS"; }
-            HorizontalLayout {
-                spacing: Theme.s3;
-                Text {
-                    text: "Every strip feeds this bus, except the ones you switch off below (e.g. everything except Discord, for Discord's own input).";
-                    color: Theme.text-2;
-                    font-size: Theme.f-sm;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
+            moved => {
+                if (self.pressed) {
+                    Layout.inspector-height = clamp(parent.start-height - (self.absolute-position.y + self.mouse-y - parent.start-y), 240px, max(240px, min(900px, root.height-limit)));
                 }
-                VerticalLayout { alignment: center; Switch { on: Store.mm-on; toggled => { Store.mm-toggle(); } } }
-            }
-            if Store.mm-on : HorizontalLayout {
-                spacing: 4px;
-                for m in Store.mm-strips : Chip { label: m.name; on: m.included; on-color: m.color; clicked => { Store.mm-strip-toggle(m.strip-id); } }
-            }
-            SectionTitle { text: "OUTPUT"; }
-            ParamRow {
-                label: "Sync delay";
-                value-text: Store.bus-delay-text;
-                value: Store.bus-delay-norm;
-                default-value: 0;
-                fill-color: Store.insp-color;
-                changed(v) => { Store.bus-delay(v); }
-            }
-            HorizontalLayout {
-                spacing: Theme.s3;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    Text { text: "Channels"; color: Theme.text; font-size: Theme.f-md; }
-                    Text { text: Store.bus-surround ? "Surround: each route picks its speakers (Inputs → Routing). Effects and Mono are for stereo outputs; meters and recordings show the stereo downmix." : "Stereo, or surround for 4, 6 or 8 speakers."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                }
-                VerticalLayout { alignment: center; Dropdown { width: 130px; items: Store.bus-layouts; current: Store.bus-layout; selected(i) => { Store.bus-layout-set(i); } } }
-            }
-            if !Store.bus-surround : HorizontalLayout {
-                spacing: Theme.s3;
-                Text { text: "Mono"; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; horizontal-stretch: 1; }
-                Switch { on: Store.bus-mono; toggled => { Store.bus-mono-toggle(); } }
-            }
-            HorizontalLayout {
-                spacing: Theme.s3;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    Text { text: "Keep inputs in sync"; color: Theme.text; font-size: Theme.f-md; }
-                    Text { text: "Inputs whose effects add less delay (noise suppression, a limiter) wait for the slowest, so they stay lined up here."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
-                }
-                VerticalLayout { alignment: center; Switch { on: Store.bus-align; toggled => { Store.bus-align-toggle(); } } }
             }
         }
-
-        // Pushes short tabs to the top (the Effects tab scrolls instead).
-        if Store.insp-tab != 3 : Rectangle { vertical-stretch: 1; }
     }
 }

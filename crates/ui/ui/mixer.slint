@@ -1,14 +1,14 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Chip, HSlider, Fader, StereoMeter, SectionTitle, Icon } from "widgets.slint";
+import { Chip, HSlider, Fader, StereoMeter, SectionTitle, Icon, Fmt } from "widgets.slint";
 import { Store, StripData, BusData, MeterData } from "store.slint";
 import { ChannelHeader } from "channel.slint";
+import { Layout } from "layout.slint";
 
-global Fmt {
-    public pure function db-text(db: float) -> string {
-        if (db <= -80) { return "-∞"; }
-        return (db > 0 ? "+" : "") + round(db * 10) / 10;
-    }
+// Strips and buses sit this far apart; a drag moves one place per width plus this.
+global Pitch {
+    out property <length> gap: 10px;
+    out property <length> bus-width: 114px;
 }
 
 component StripView inherits Rectangle {
@@ -17,7 +17,9 @@ component StripView inherits Rectangle {
     in property <bool> selected;
     in property <int> index;
     in property <int> count;
-    width: 126px;
+    property <bool> lifted: Layout.drag-kind == 1 && Layout.drag-from == root.index;
+    width: Layout.strip-width;
+    opacity: lifted ? 0.55 : 1;
     background: selected ? Theme.card-hover : Theme.card;
     border-radius: Theme.r-md;
     border-width: 1px;
@@ -49,6 +51,17 @@ component StripView inherits Rectangle {
             recolor(c) => { Store.strip-color(root.data.id, c); }
             move(d) => { Store.move-strip(root.data.id, d); }
             remove => { Store.remove-strip(root.data.id); }
+            drag-moved(d) => {
+                Layout.drag-kind = 1;
+                Layout.drag-from = root.index;
+                Layout.drag-offset = d;
+            }
+            drag-ended(d) => {
+                let to = Layout.drag-target(root.index, d, Layout.strip-width + Pitch.gap, root.count);
+                Layout.drag-kind = 0;
+                Layout.drag-from = -1;
+                if (to != root.index) { Store.move-strip(root.data.id, to - root.index); }
+            }
         }
 
         VerticalLayout {
@@ -114,7 +127,7 @@ component StripView inherits Rectangle {
                 tint: root.data.color;
                 changed(db) => { Store.strip-fader(root.data.id, db); }
             }
-            StereoMeter {
+            if !Layout.performance : StereoMeter {
                 peak-l: root.meter.peak-l;
                 peak-r: root.meter.peak-r;
                 rms-l: root.meter.rms-l;
@@ -155,7 +168,9 @@ component BusView inherits Rectangle {
     in property <bool> selected;
     in property <int> index;
     in property <int> count;
-    width: 114px;
+    property <bool> lifted: Layout.drag-kind == 2 && Layout.drag-from == root.index;
+    width: Pitch.bus-width;
+    opacity: lifted ? 0.55 : 1;
     background: selected ? Theme.card-hover : Theme.card;
     border-radius: Theme.r-md;
     border-width: 1px;
@@ -188,6 +203,17 @@ component BusView inherits Rectangle {
             recolor(c) => { Store.bus-color(root.data.id, c); }
             move(d) => { Store.move-bus(root.data.id, d); }
             remove => { Store.remove-bus(root.data.id); }
+            drag-moved(d) => {
+                Layout.drag-kind = 2;
+                Layout.drag-from = root.index;
+                Layout.drag-offset = d;
+            }
+            drag-ended(d) => {
+                let to = Layout.drag-target(root.index, d, Pitch.bus-width + Pitch.gap, root.count);
+                Layout.drag-kind = 0;
+                Layout.drag-from = -1;
+                if (to != root.index) { Store.move-bus(root.data.id, to - root.index); }
+            }
         }
         HorizontalLayout {
             vertical-stretch: 0;
@@ -211,7 +237,7 @@ component BusView inherits Rectangle {
                 tint: root.data.color;
                 changed(db) => { Store.bus-fader(root.data.id, db); }
             }
-            StereoMeter {
+            if !Layout.performance : StereoMeter {
                 peak-l: root.meter.peak-l;
                 peak-r: root.meter.peak-r;
                 rms-l: root.meter.rms-l;
@@ -276,23 +302,46 @@ export component MixerPage inherits Rectangle {
                     }
                     AddTile { clicked => { Store.add-strip(); } }
                 }
+                // Where a dragged strip would land.
+                if Layout.drag-kind == 1 : Rectangle {
+                    property <int> t: Layout.drag-target(Layout.drag-from, Layout.drag-offset, Layout.strip-width + Pitch.gap, Store.strips.length);
+                    x: max(0px, (t > Layout.drag-from ? t + 1 : t) * (Layout.strip-width + Pitch.gap) - Pitch.gap / 2 - 1.5px);
+                    y: 0;
+                    width: 3px;
+                    height: sv.visible-height;
+                    border-radius: 1.5px;
+                    background: Theme.accent;
+                    visible: t != Layout.drag-from;
+                }
             }
         }
         Rectangle { width: 1px; background: Theme.border; }
         VerticalLayout {
             spacing: Theme.s2;
             SectionTitle { text: "OUTPUTS"; }
-            HorizontalLayout {
-                spacing: 10px;
+            Rectangle {
                 vertical-stretch: 1;
-                for b[i] in Store.buses : BusView {
-                    data: b;
-                    index: i;
-                    count: Store.buses.length;
-                    meter: Store.bus-meters[i];
-                    selected: Store.selected-kind == 2 && Store.selected-id == b.id;
+                HorizontalLayout {
+                    spacing: Pitch.gap;
+                    for b[i] in Store.buses : BusView {
+                        data: b;
+                        index: i;
+                        count: Store.buses.length;
+                        meter: Store.bus-meters[i];
+                        selected: Store.selected-kind == 2 && Store.selected-id == b.id;
+                    }
+                    AddTile { clicked => { Store.add-bus(); } }
                 }
-                AddTile { clicked => { Store.add-bus(); } }
+                if Layout.drag-kind == 2 : Rectangle {
+                    property <int> t: Layout.drag-target(Layout.drag-from, Layout.drag-offset, Pitch.bus-width + Pitch.gap, Store.buses.length);
+                    x: max(0px, (t > Layout.drag-from ? t + 1 : t) * (Pitch.bus-width + Pitch.gap) - Pitch.gap / 2 - 1.5px);
+                    y: 0;
+                    width: 3px;
+                    height: parent.height;
+                    border-radius: 1.5px;
+                    background: Theme.accent;
+                    visible: t != Layout.drag-from;
+                }
             }
         }
     }

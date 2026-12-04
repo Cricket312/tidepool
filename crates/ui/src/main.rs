@@ -10,6 +10,7 @@ mod prefs;
 mod effects;
 mod fx_live;
 mod files;
+mod layout;
 mod look;
 mod asio_ui;
 mod vban_ui;
@@ -93,6 +94,8 @@ struct App {
     prefs: prefs::Prefs,
     /// Settings → Appearance: what Windows says, fonts, the launch scale.
     look: look::LookState,
+    /// Commands made in a demo window, applied to its own mix only.
+    demo_cmds: RefCell<Vec<Command>>,
     data_dir: Option<String>,
 }
 
@@ -144,7 +147,12 @@ impl App {
 
     fn cmd(&self, c: Command) {
         if self.demo {
-            return; // a demo mix never edits the real one
+            // A demo mix never edits the real one; it changes only on screen.
+            self.demo_cmds.borrow_mut().push(c);
+            Timer::single_shot(Duration::ZERO, || {
+                with_app(|a| a.apply_demo_cmds());
+            });
+            return;
         }
         self.send(Request::Command { command: c });
     }
@@ -157,7 +165,20 @@ impl App {
     /// when the count is unchanged, so faders being dragged keep their state.
     /// The config or device list changed: everything that shows them. (Not
     /// for status updates, which arrive several times a second.)
+    fn apply_demo_cmds(&mut self) {
+        let cmds = std::mem::take(&mut *self.demo_cmds.borrow_mut());
+        if let Some(cfg) = self.config.as_mut() {
+            for c in &cmds {
+                let _ = cfg.apply(c);
+            }
+        }
+        if !cmds.is_empty() {
+            self.config_changed();
+        }
+    }
+
     fn config_changed(&mut self) {
+        self.refresh_layout_lists();
         self.refresh_presets();
         self.refresh_asio();
         self.refresh_vban();
@@ -960,7 +981,9 @@ impl App {
     fn set_meter_rate(&mut self) {
         let Some(ui) = self.ui() else { return };
         let visible = !ui.window().is_minimized();
-        let hz = if visible { self.prefs.meter_hz } else { 0 };
+        // None in performance and minimal modes (minimal draws no meters).
+        let v = &self.prefs.view;
+        let hz = if visible && !v.performance && v.mode != layout::Mode::Minimal { self.prefs.meter_hz } else { 0 };
         if self.conn.meter_hz.swap(hz, Ordering::Relaxed) != hz {
             self.send(Request::SubscribeMeters { hz });
         }
@@ -1093,12 +1116,18 @@ fn main() -> Result<(), slint::PlatformError> {
             presets_note: String::new(),
             pb: Default::default(),
             look: look::LookState::new(&prefs.look),
+            demo_cmds: RefCell::new(Vec::new()),
             prefs,
             data_dir,
         })
     });
-    with_app(|a| a.apply_look());
+    with_app(|a| {
+        a.apply_look();
+        a.apply_layout();
+        a.restore_geometry();
+    });
     look::connect(&ui);
+    layout::connect(&ui);
 
     // Developer flags for scripted screenshots and testing (not user-facing):
     // --dev-page N, --dev-select strip:ID|bus:ID, --dev-tab N, --dev-menu ID,

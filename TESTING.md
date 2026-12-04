@@ -2,7 +2,7 @@
 
 ## Automated
 
-`cargo test --workspace`: 221 tests (and one documentation example), all passing as of 2026-12-03, in debug and release builds (the full-size mixer benchmark runs only in release), plus two real-time engine tests that are skipped by default (`cargo test --release -p tidepool-engine -- --ignored`; see Phase 2, step 5 and Phase 3 multichannel cables).
+`cargo test --workspace`: 224 tests (and one documentation example), all passing as of 2026-12-04, in debug and release builds (the full-size mixer benchmark runs only in release), plus two real-time engine tests that are skipped by default (`cargo test --release -p tidepool-engine -- --ignored`; see Phase 2, step 5 and Phase 3 multichannel cables).
 
 | Crate | Tests | Covers |
 |---|---|---|
@@ -453,3 +453,16 @@ Every test uses the loopback address (127.0.0.1): nothing goes out on the networ
 | Reopen window (clicks posted to the demo window only) | Picking 110 % shows "The window uses 100 % until it's reopened" and a Reopen window button; pressing it closed the window and a new one opened on Settings with the same arguments, at 110 % (1513 × 942 instead of 1376 × 859) |
 | Demo windows never start an engine | With no engine running (after a Windows restart), every demo window showed "Engine unavailable: not running (this window doesn't start it)" and no engine process appeared |
 | Not tested | Following Windows when its light/dark setting changes (that would mean changing a Windows setting); the code path is winit's ThemeChanged event |
+
+## Phase 7, step 2: interface modes and layouts (2026-12-04)
+
+| Check | Result |
+|---|---|
+| Settings file (unit tests) | Mode, performance, strip width, sidebar labels and pages, inspector width and height, the channel choices and a window per mode round-trip through ui.json; a file from before step 2 loads the defaults; junk (an unknown mode, a 500 px strip, hiding the mixer or Settings, a 5 px inspector, a window too small or for an unknown mode) is ignored or clamped |
+| Channel choices (unit tests) | Compact mode shows every channel until one is switched off, and new ones show; minimal mode starts with every input and the first output, then shows exactly what was picked; deleted channels drop out of both |
+| Sidebar (unit test) | Pages switched off leave the sidebar in its usual order; the mixer and Settings can't be switched off |
+| Screenshots (demo windows, own settings folder) | Compact, vertical (with the inspector underneath, on its Equalizer and Routing tabs, which scroll) and minimal modes; standard mode with narrow strips, no sidebar labels, three pages hidden and performance mode (no meters); the inspector at 460 px |
+| Dragging (mouse messages posted to the demo window only) | Dragging the first input's name down 202 px in vertical mode (row pitch 96 px) moved it two places; dragging the inspector's top edge up 127 px made it 547 px tall, and ui.json saved that |
+| Window per mode (WM_CLOSE posted to the demo window) | Closing saved the vertical window (680 × 1000) and the minimal one (400 × 374: exactly its seven rows) under their own modes |
+| Minimal and performance modes ask for no meters | The window asks the engine for a meter rate of 0, as when it is minimized (read in the code, not measured) |
+| Not tested | Switching modes while the window is open (each screenshot opened its mode from ui.json); the top-bar menu and Settings → Interface both call `set_mode`, which saves the old mode's window first |

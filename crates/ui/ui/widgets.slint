@@ -508,3 +508,135 @@ export component Field inherits Rectangle {
         accepted => { root.accepted(); }
     }
 }
+
+// Fader readouts ("-6.5", "+3", "-∞").
+export global Fmt {
+    public pure function db-text(db: float) -> string {
+        if (db <= -80) { return "-∞"; }
+        return (db > 0 ? "+" : "") + round(db * 10) / 10;
+    }
+}
+
+// Horizontal fader, the same scale and behaviour as Fader (-60..+12 dB,
+// relative drag, double-click for 0 dB, wheel 1 dB), for rows (vertical and
+// minimal modes).
+export component HFader inherits Rectangle {
+    in property <float> value-db;
+    in property <color> tint: Theme.accent;
+    callback changed(float);
+    out property <bool> dragging: ta.pressed;
+    property <float> min-db: -60;
+    property <float> max-db: 12;
+    property <float> drag-db;
+    property <float> drag-start;
+    property <float> shown-db: dragging ? drag-db : value-db;
+    out property <float> shown-db-out: shown-db;
+    property <float> pos: shown-db <= -80 ? 0 : clamp((shown-db - min-db) / (max-db - min-db), 0, 1);
+    property <length> thumb-w: 16px;
+    property <length> travel: root.width - thumb-w;
+    height: 22px;
+
+    for db in [12, 0, -12, -24, -36, -48] : Rectangle {
+        y: db == 0 ? 2px : 6px;
+        height: db == 0 ? root.height - 4px : root.height - 12px;
+        width: 1px;
+        x: root.thumb-w / 2 + (db - root.min-db) / (root.max-db - root.min-db) * root.travel;
+        background: db == 0 ? Theme.border-strong : Theme.border;
+    }
+    Rectangle {
+        y: (root.height - 4px) / 2;
+        height: 4px;
+        x: root.thumb-w / 2;
+        width: root.travel;
+        border-radius: 2px;
+        background: Theme.track;
+    }
+    Rectangle {
+        y: (root.height - 4px) / 2;
+        height: 4px;
+        x: root.thumb-w / 2;
+        width: root.pos * root.travel;
+        border-radius: 2px;
+        background: root.tint.with-alpha(0.8);
+    }
+    Rectangle {
+        x: root.pos * root.travel;
+        width: root.thumb-w;
+        border-radius: Theme.r-xs;
+        background: @linear-gradient(90deg, #e9f2f0 0%, #b9c9c6 100%);
+        border-width: 1px;
+        border-color: #00000040;
+        drop-shadow-blur: 5px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000070;
+        Rectangle {
+            width: 2px;
+            height: parent.height - 8px;
+            background: root.tint.darker(0.25);
+            border-radius: 1px;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: ew-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.drag-start = root.value-db <= -80 ? root.min-db : root.value-db;
+                root.drag-db = root.drag-start;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-db = clamp(root.drag-start + (self.mouse-x - self.pressed-x) / max(1px, root.travel) * (root.max-db - root.min-db), root.min-db, root.max-db);
+                root.changed(root.drag-db <= root.min-db + 0.05 ? -80 : root.drag-db);
+            }
+        }
+        double-clicked => { root.changed(0); }
+        scroll-event(e) => {
+            root.changed(clamp((root.value-db <= -80 ? root.min-db : root.value-db) + (e.delta-y > 0 ? 1 : -1), root.min-db, root.max-db));
+            accept
+        }
+    }
+}
+
+component HMeterBar inherits Rectangle {
+    in property <float> rms;
+    in property <float> peak;
+    in property <float> hold;
+    height: 3px;
+    border-radius: 1.5px;
+    background: Theme.track;
+    clip: true;
+    Rectangle {
+        x: 0;
+        width: root.peak * root.width;
+        clip: true;
+        opacity: 0.45;
+        Rectangle { x: 0; width: root.width; background: Theme.meter-fill-h; }
+    }
+    Rectangle {
+        x: 0;
+        width: root.rms * root.width;
+        clip: true;
+        Rectangle { x: 0; width: root.width; background: Theme.meter-fill-h; }
+    }
+    if root.hold > 0.01 : Rectangle {
+        x: root.hold * root.width - 2px;
+        width: 2px;
+        background: root.hold > 0.95 ? Theme.danger : Theme.text;
+        opacity: 0.85;
+    }
+}
+
+// Horizontal stereo meter (rows): left over right, same scale as StereoMeter.
+export component HMeter inherits VerticalLayout {
+    in property <float> peak-l;
+    in property <float> peak-r;
+    in property <float> rms-l;
+    in property <float> rms-r;
+    in property <float> hold-l;
+    in property <float> hold-r;
+    spacing: 1px;
+    vertical-stretch: 0;
+    HMeterBar { rms: root.rms-l; peak: root.peak-l; hold: root.hold-l; }
+    HMeterBar { rms: root.rms-r; peak: root.peak-r; hold: root.hold-r; }
+}

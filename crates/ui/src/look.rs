@@ -386,6 +386,11 @@ pub fn apply_launch_scale(_look: &Look) -> Option<f32> {
 /// Start a new window with the same arguments (opening on Settings) and
 /// close this one. The engine keeps running, so audio is unaffected.
 pub fn reopen_window() {
+    // The new window opens where this one is.
+    with_app(|a| {
+        a.save_geometry();
+        a.prefs.save(a.data_dir.as_deref());
+    });
     let Ok(exe) = std::env::current_exe() else { return };
     let mut args: Vec<std::ffi::OsString> = Vec::new();
     let mut it = std::env::args_os().skip(1);
@@ -446,7 +451,7 @@ impl App {
         theme.set_text_scale(look.text_scale);
         theme.set_density(look.density);
         theme.set_rounding(look.rounding);
-        theme.set_animations(look.animations);
+        theme.set_animations(look.animations && !self.prefs.view.performance);
         let font = if st.fonts.iter().any(|&i| FONTS[i].1 == look.font) { look.font.as_str() } else { "" };
         theme.set_font(font.into());
 

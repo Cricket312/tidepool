@@ -108,7 +108,7 @@ Status values: Not started · In development · Experimental · Implemented · T
 | System tray (engine) | Tested | Icon drawn in code. Tested: click opens the mixer, or raises it if already open. Menu items (mute outputs/mics, restart, exit) share the command path with the API; not clicked by automation |
 | Start with Windows | Implemented | Opt-in from the tray (HKCU Run key). Not exercised in testing, to avoid changing the registry |
 | Deliberate exit closes the window | Tested | Engine broadcasts `shutting_down`; the window closes instead of restarting it |
-| Compact / vertical / minimal modes | Not started | |
+| Interface modes and layouts | Tested | Mode menu in the top bar: standard, compact (narrow strips, mixer only), vertical (rows for a portrait window, inspector underneath) and minimal (chosen faders and mutes in a small window, no meters). Performance mode turns off animations and meters, and the engine stops sending meter data. Strip width, sidebar labels, which pages the sidebar shows, which channels compact and minimal modes show (Settings → Interface). Drag strips and buses by their name to reorder them; resize the inspector by its edge. Each mode remembers its own window size and place. Saved in ui.json, never in the mix |
 
 ## Integration
 | Feature | Status | Notes |

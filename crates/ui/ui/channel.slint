@@ -46,8 +46,14 @@ export component ChannelHeader inherits VerticalLayout {
     callback recolor(color);
     callback move(int);
     callback remove();
+    // Dragging the name moves the channel: how far (along the row, or down
+    // the column with drag-vertical), and where it was let go.
+    in property <bool> drag-vertical;
+    callback drag-moved(length);
+    callback drag-ended(length);
 
     property <bool> editing;
+    property <bool> dragging;
     property <bool> armed;
 
     public function open-menu() {
@@ -81,8 +87,26 @@ export component ChannelHeader inherits VerticalLayout {
                     vertical-alignment: center;
                 }
                 if !root.editing : TouchArea {
-                    clicked => { root.clicked(); }
+                    mouse-cursor: root.dragging ? grabbing : pointer;
+                    clicked => {
+                        if (!root.dragging) { root.clicked(); }
+                    }
                     double-clicked => { root.editing = true; }
+                    moved => {
+                        if (self.pressed) {
+                            let d = root.drag-vertical ? self.mouse-y - self.pressed-y : self.mouse-x - self.pressed-x;
+                            if (root.dragging || abs(d) > 6px) {
+                                root.dragging = true;
+                                root.drag-moved(d);
+                            }
+                        }
+                    }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.dragging) {
+                            root.drag-ended(root.drag-vertical ? self.mouse-y - self.pressed-y : self.mouse-x - self.pressed-x);
+                            root.dragging = false;
+                        }
+                    }
                 }
                 if root.editing : Rectangle {
                     background: Theme.track;
@@ -210,7 +234,7 @@ export component ChannelHeader inherits VerticalLayout {
                     }
                 }
                 MenuItem {
-                    label: "Move left";
+                    label: root.drag-vertical ? "Move up" : "Move left";
                     enabled: root.index > 0;
                     clicked => {
                         root.move(-1);
@@ -218,7 +242,7 @@ export component ChannelHeader inherits VerticalLayout {
                     }
                 }
                 MenuItem {
-                    label: "Move right";
+                    label: root.drag-vertical ? "Move down" : "Move right";
                     enabled: root.index < root.count - 1;
                     clicked => {
                         root.move(1);

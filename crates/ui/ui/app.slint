@@ -6,8 +6,34 @@ import { InspectorPanel } from "inspector.slint";
 import { AppsPage, AudioPage, DiagnosticsPage, RecordPage, MacrosPage } from "pages.slint";
 import { SettingsPage, Appearance } from "settings.slint";
 import { RoutingPage } from "routing.slint";
+import { Layout } from "layout.slint";
+import { CompactMixer, MixerRows, MinimalView, ModeSwitch, MinimalSize } from "modes.slint";
 
-export { Theme, Store, Appearance }
+export { Theme, Store, Appearance, Layout }
+
+// The sidebar's pages: icon and name by page number.
+global Nav {
+    public pure function icon(page: int) -> string {
+        if (page == 0) { return Icons.mixer; }
+        if (page == 1) { return Icons.routing; }
+        if (page == 2) { return Icons.apps; }
+        if (page == 3) { return Icons.audio; }
+        if (page == 4) { return Icons.pulse; }
+        if (page == 5) { return Icons.settings; }
+        if (page == 6) { return Icons.record; }
+        return Icons.bolt;
+    }
+    public pure function label(page: int) -> string {
+        if (page == 0) { return "Mixer"; }
+        if (page == 1) { return "Routing"; }
+        if (page == 2) { return "Apps"; }
+        if (page == 3) { return "Audio"; }
+        if (page == 4) { return "Diagnostics"; }
+        if (page == 5) { return "Settings"; }
+        if (page == 6) { return "Record"; }
+        return "Macros";
+    }
+}
 
 component NavButton inherits Rectangle {
     in property <string> icon;
@@ -15,7 +41,7 @@ component NavButton inherits Rectangle {
     in property <bool> active;
     callback clicked();
     width: 56px;
-    height: 52px;
+    height: Layout.nav-labels ? 52px : 42px;
     border-radius: Theme.r-md;
     background: active ? Theme.accent-soft : ta.has-hover ? Theme.card-hover : transparent;
     animate background { duration: Theme.fast; }
@@ -31,7 +57,7 @@ component NavButton inherits Rectangle {
         alignment: center;
         spacing: 3px;
         HorizontalLayout { alignment: center; Icon { icon: root.icon; tint: root.active ? Theme.accent : Theme.text-2; } }
-        Text {
+        if Layout.nav-labels : Text {
             text: root.label;
             color: root.active ? Theme.accent : Theme.text-3;
             font-size: 9px * Theme.text-scale;
@@ -47,8 +73,12 @@ component NavButton inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Tidepool";
-    min-width: 960px;
-    min-height: 640px;
+    // Each mode has its own smallest size (layout.rs keeps a window per mode).
+    min-width: Layout.mode == 3 ? 300px : Layout.mode == 1 ? 480px : Layout.mode == 2 ? 560px : 960px;
+    // Minimal mode is exactly as tall as its rows; the others have no limit.
+    property <length> minimal-height: MinimalSize.window-height(Layout.minimal-rows.length);
+    min-height: Layout.mode == 3 ? root.minimal-height : Layout.mode == 1 ? 360px : 640px;
+    max-height: Layout.mode == 3 ? root.minimal-height : 100000000000px;
     preferred-width: 1360px;
     preferred-height: 820px;
     background: Theme.bg;
@@ -56,11 +86,14 @@ export component AppWindow inherits Window {
     default-font-family: Theme.font;
 
     in-out property <int> page: 0;
-    property <bool> inspector-open: page == 0 && Store.selected-kind != 0;
+    property <bool> inspector-open: page == 0 && Store.selected-kind != 0 && Layout.mode != 1;
 
-    HorizontalLayout {
-        // Sidebar.
-        Rectangle {
+    // Minimal mode is the whole window.
+    if Layout.mode == 3 : MinimalView { }
+
+    if Layout.mode != 3 : HorizontalLayout {
+        // Sidebar (not in compact mode, which shows only the mixer).
+        if Layout.mode != 1 : Rectangle {
             width: 72px;
             background: Theme.panel;
             Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
@@ -80,24 +113,15 @@ export component AppWindow inherits Window {
                         Icon { icon: Icons.logo; tint: Theme.on-accent; width: 22px; height: 22px; }
                     }
                 }
-                for item[i] in [
-                    { icon: Icons.mixer, label: "Mixer", page: 0 },
-                    { icon: Icons.routing, label: "Routing", page: 1 },
-                    { icon: Icons.record, label: "Record", page: 6 },
-                    { icon: Icons.bolt, label: "Macros", page: 7 },
-                    { icon: Icons.apps, label: "Apps", page: 2 },
-                    { icon: Icons.audio, label: "Audio", page: 3 },
-                    { icon: Icons.pulse, label: "Diagnostics", page: 4 },
-                    { icon: Icons.settings, label: "Settings", page: 5 },
-                ] : HorizontalLayout {
+                for p in Layout.nav-pages : HorizontalLayout {
                     alignment: center;
                     NavButton {
-                        icon: item.icon;
-                        label: item.label;
-                        active: root.page == item.page;
+                        icon: Nav.icon(p);
+                        label: Nav.label(p);
+                        active: root.page == p;
                         clicked => {
-                            root.page = item.page;
-                            Store.page-changed(item.page);
+                            root.page = p;
+                            Store.page-changed(p);
                         }
                     }
                 }
@@ -144,6 +168,8 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    // Interface mode.
+                    VerticalLayout { alignment: center; horizontal-stretch: 0; ModeSwitch { height: 28px; } }
                     // Engine status chip.
                     VerticalLayout {
                         alignment: center;
@@ -168,7 +194,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 Text { text: Store.status-text; color: Theme.text; font-size: Theme.f-md; font-weight: 600; vertical-alignment: center; }
-                                Text { text: Store.status-detail; color: Theme.text-3; font-size: Theme.f-md; vertical-alignment: center; }
+                                Text { text: Store.status-detail; color: Theme.text-3; font-size: Theme.f-md; vertical-alignment: center; overflow: elide; }
                             }
                         }
                     }
@@ -219,15 +245,31 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 padding: Theme.s4;
                 spacing: Theme.s4;
-                if root.page == 0 : MixerPage { horizontal-stretch: 1; }
-                if root.page == 2 : AppsPage { horizontal-stretch: 1; }
-                if root.page == 1 : RoutingPage { horizontal-stretch: 1; }
-                if root.page == 3 : AudioPage { horizontal-stretch: 1; }
-                if root.page == 4 : DiagnosticsPage { horizontal-stretch: 1; }
-                if root.page == 5 : SettingsPage { horizontal-stretch: 1; }
-                if root.page == 6 : RecordPage { horizontal-stretch: 1; }
-                if root.page == 7 : MacrosPage { horizontal-stretch: 1; }
-                if root.inspector-open : InspectorPanel {
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.s4;
+                    // Compact mode shows only its mixer; the others, the chosen page.
+                    if Layout.mode == 1 : CompactMixer { vertical-stretch: 1; }
+                    if Layout.mode != 1 && root.page == 0 && Layout.mode != 2 : MixerPage { vertical-stretch: 1; }
+                    if Layout.mode == 2 && root.page == 0 : MixerRows { vertical-stretch: 1; }
+                    if Layout.mode != 1 && root.page == 2 : AppsPage { vertical-stretch: 1; }
+                    if Layout.mode != 1 && root.page == 1 : RoutingPage { vertical-stretch: 1; }
+                    if Layout.mode != 1 && root.page == 3 : AudioPage { vertical-stretch: 1; }
+                    if Layout.mode != 1 && root.page == 4 : DiagnosticsPage { vertical-stretch: 1; }
+                    if Layout.mode != 1 && root.page == 5 : SettingsPage { vertical-stretch: 1; }
+                    if Layout.mode != 1 && root.page == 6 : RecordPage { vertical-stretch: 1; }
+                    if Layout.mode != 1 && root.page == 7 : MacrosPage { vertical-stretch: 1; }
+                    // Vertical mode: the inspector sits under the rows, at a height of
+                    // its own (resized by its top edge), leaving the rows some room.
+                    if root.inspector-open && Layout.mode == 2 : InspectorPanel {
+                        bottom: true;
+                        height-limit: max(240px, root.height - 320px);
+                        height: min(Layout.inspector-height, self.height-limit);
+                        close => { Store.select(0, -1); }
+                    }
+                }
+                if root.inspector-open && Layout.mode != 2 : InspectorPanel {
+                    width: Layout.inspector-width;
                     close => { Store.select(0, -1); }
                 }
             }

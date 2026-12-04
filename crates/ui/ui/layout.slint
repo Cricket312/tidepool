@@ -1,0 +1,62 @@
+// Interface modes and layout preferences (Settings → Interface; filled and
+// saved from Rust, layout.rs). Window-only: none of this touches the mix.
+
+// A row of minimal mode: a strip or a bus, by its index in Store.strips or
+// Store.buses.
+export struct RowRef {
+    kind: int,   // 1 strip, 2 bus
+    idx: int,
+}
+
+// A channel in the Settings list of what compact and minimal modes show.
+export struct ShownRow {
+    kind: int,
+    id: int,
+    name: string,
+    color: color,
+    compact: bool,
+    minimal: bool,
+}
+
+export global Layout {
+    // 0 standard, 1 compact, 2 vertical, 3 minimal.
+    in property <int> mode;
+    in property <[string]> mode-items: ["Standard", "Compact", "Vertical", "Minimal"];
+    // No animations, meters or live effect readings.
+    in property <bool> performance;
+    in property <length> strip-width: 126px;
+    in property <[string]> strip-width-items;
+    in property <int> strip-width-index;
+    in property <bool> nav-labels: true;
+    // The sidebar's pages, in order (pages switched off are left out).
+    in property <[int]> nav-pages: [0, 1, 6, 7, 2, 3, 4, 5];
+    // Which pages are switched on, by page number (Settings list).
+    in property <[bool]> nav-on: [true, true, true, true, true, true, true, true, true];
+    in-out property <length> inspector-width: 340px;
+    in-out property <length> inspector-height: 420px;
+    // What compact mode shows, as indices into Store.strips / Store.buses.
+    in property <[int]> compact-strips;
+    in property <[int]> compact-buses;
+    in property <[RowRef]> minimal-rows;
+    in property <[ShownRow]> shown-rows;
+
+    // Dragging a strip (1) or bus (2) to a new place: where it started and
+    // how far it has moved (along the row or column).
+    in-out property <int> drag-kind;
+    in-out property <int> drag-from: -1;
+    in-out property <length> drag-offset;
+
+    callback mode-selected(int);
+    callback performance-toggle();
+    callback strip-width-selected(int);
+    callback nav-labels-toggle();
+    callback nav-toggle(int);
+    callback inspector-resized();
+    callback shown-toggle(int /* kind */, int /* id */, bool /* minimal */);
+
+    // Where a dragged channel would land: its index plus the whole steps
+    // it has moved (`pitch` = its width or height plus the spacing).
+    public pure function drag-target(from: int, offset: length, pitch: length, count: int) -> int {
+        return clamp(from + round(offset / pitch), 0, count - 1);
+    }
+}
