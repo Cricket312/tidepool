@@ -20,12 +20,14 @@ use crate::cables::{CableEvent, CableManager};
 use crate::defaults::{DefaultsGuard, Outcome};
 use crate::plugins::{HubEvent, PluginHub, PluginMsg};
 use crate::tray::{Tray, TrayAction};
-use crate::{autostart, config::ConfigStore, info, procstats, warn};
+use crate::{autostart, config::ConfigStore, costs, info, ipc, procstats, warn};
+use tidepool_proto::features::{Feature, FeatureCost};
 
 pub type ClientId = u64;
 
 pub enum Ctl {
-    Connected { id: ClientId, tx: SyncSender<Event> },
+    /// `own`: Tidepool's own window (by its program file), not another app.
+    Connected { id: ClientId, tx: SyncSender<Event>, own: bool },
     Gone(ClientId),
     Request { id: ClientId, req: Request },
     Engine(EngineEvent),
@@ -37,6 +39,8 @@ pub enum Ctl {
 
 struct Client {
     name: String,
+    /// Tidepool's own window (not another app using the API).
+    own: bool,
     tx: SyncSender<Event>,
     meter_interval: Option<Duration>,
     last_meter: Instant,
@@ -129,6 +133,11 @@ pub struct Server {
     hotkey_map: Vec<MacroId>,
     hotkey_list: Vec<(u32, u32, String)>,
     hotkey_errors: HashMap<MacroId, String>,
+    /// Settings → Features: CPU per part, and the time spent gathering
+    /// statistics (all of it, and as of the last `get_costs`).
+    costs: costs::CostMeter,
+    diag_busy: Duration,
+    diag_reported: Duration,
 }
 
 impl Server {
@@ -203,7 +212,11 @@ impl Server {
             hotkey_map: Vec::new(),
             hotkey_list: Vec::new(),
             hotkey_errors: HashMap::new(),
+            costs: costs::CostMeter::new(),
+            diag_busy: Duration::ZERO,
+            diag_reported: Duration::ZERO,
         };
+        ipc::OTHER_APPS.store(s.config.features.api_clients, std::sync::atomic::Ordering::Relaxed);
         s.sync_plugins();
         s.sync_hotkeys();
         s.update_tray();
@@ -324,6 +337,9 @@ impl Server {
     }
 
     fn start_recording(&mut self) -> Result<(), String> {
+        if !self.config.features.recording {
+            return Err("recording is switched off (Settings → Features)".into());
+        }
         if self.recording.as_ref().is_some_and(|r| r.is_active()) {
             return Err("already recording".into());
         }
@@ -402,7 +418,9 @@ impl Server {
 
     /// Register the macros' hotkeys (on the tray's thread).
     fn sync_hotkeys(&mut self) {
-        let with: Vec<(MacroId, Hotkey)> = self.config.macros.iter().filter_map(|m| m.hotkey.clone().map(|h| (m.id, h))).collect();
+        // Switched off (Settings → Features): none registered.
+        let on = self.config.features.hotkeys;
+        let with: Vec<(MacroId, Hotkey)> = self.config.macros.iter().filter(|_| on).filter_map(|m| m.hotkey.clone().map(|h| (m.id, h))).collect();
         let list: Vec<(u32, u32, String)> = with.iter().filter_map(|(_, h)| Some((h.modifiers(), key_code(&h.key)?, h.label()))).collect();
         if self.hotkey_map.iter().copied().eq(with.iter().map(|(id, _)| *id)) && self.hotkey_list == list {
             return;
@@ -503,6 +521,11 @@ impl Server {
 
     /// The one path every change takes, whether from a client or the tray.
     fn apply_command(&mut self, command: Command) -> Result<(), String> {
+        if let Command::SetFeature { feature: Feature::Recording, on: false } = command {
+            if self.recording.as_ref().is_some_and(|r| r.is_active()) {
+                return Err("stop the recording first, then switch recording off".into());
+            }
+        }
         self.config.apply(&command)?;
         self.rev += 1;
         if command.changes_cables() {
@@ -517,6 +540,8 @@ impl Server {
                 }
             }
             Command::SetAppDevicesPermission { .. } => self.pending_app_device = None,
+            Command::SetFeature { feature: Feature::ApiClients, on } => self.other_apps(*on),
+            Command::SetFeature { feature: Feature::Hotkeys, .. } => self.sync_hotkeys(),
             _ => {}
         }
         if command.changes_streams() {
@@ -720,11 +745,19 @@ impl Server {
                 let (effects, chains) = tidepool_proto::presets::factory_list();
                 self.reply(id, Event::FactoryPresets { effects, chains });
             }
+            Request::GetStats if !self.config.features.diagnostics => {
+                self.reply(id, Event::Error { message: "diagnostics are switched off (Settings → Features)".into() });
+            }
             Request::GetStats => {
+                let t = Instant::now();
                 let st = self.stats_for(id);
+                self.diag_busy += t.elapsed();
                 self.reply(id, Event::Stats(st));
             }
             Request::ListPlugins => self.reply(id, Event::PluginList { list: self.plugins.list() }),
+            Request::ScanPlugins if !self.config.features.vst3 => {
+                self.reply(id, Event::Error { message: "VST3 plugins are switched off (Settings → Features)".into() });
+            }
             Request::ScanPlugins => {
                 let folders = self.config.plugin_folders.clone();
                 self.plugins.scan(&folders);
@@ -740,6 +773,10 @@ impl Server {
                 Ok(()) => self.broadcast_plugins(),
                 Err(message) => self.reply(id, Event::Error { message }),
             },
+            Request::GetCosts => {
+                let costs = self.feature_costs();
+                self.reply(id, Event::Costs { costs });
+            }
             Request::RestartAudio => {
                 self.full_restart = true;
                 self.rebuild_at = Some(Instant::now());
@@ -765,6 +802,85 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// Settings → Features → Other apps: switched off, every app but
+    /// Tidepool's own window is told why and disconnected.
+    fn other_apps(&mut self, on: bool) {
+        ipc::OTHER_APPS.store(on, std::sync::atomic::Ordering::Relaxed);
+        if on {
+            return;
+        }
+        let others: Vec<ClientId> = self.clients.iter().filter(|(_, c)| !c.own).map(|(id, _)| *id).collect();
+        for id in others {
+            self.reply(id, Event::Error { message: ipc::REFUSED.into() });
+            self.clients.remove(&id);
+            std::thread::spawn(move || ipc::disconnect(id));
+            info!("disconnected app {id}: other apps were switched off");
+        }
+    }
+
+    /// What each optional part costs now, measured from its threads and
+    /// processes since the previous call (Settings → Features).
+    fn feature_costs(&mut self) -> Vec<FeatureCost> {
+        #[derive(Clone, Copy, Hash, PartialEq, Eq)]
+        enum Part {
+            Vst3,
+            Network,
+            Recording,
+            Api,
+        }
+        let api: Vec<ClientId> = self.clients.iter().filter(|(_, c)| !c.own).map(|(id, _)| *id).collect();
+        let procs: Vec<(Part, u32, windows::Win32::Foundation::HANDLE)> =
+            self.plugins.processes().into_iter().map(|(pid, h)| (Part::Vst3, pid, h)).collect();
+        let (usage, secs) = self.costs.measure(
+            |name| {
+                if name.starts_with("plugin ") || name == "plugin scan" {
+                    Some(Part::Vst3)
+                } else if name.starts_with("tp-vban") {
+                    Some(Part::Network)
+                } else if name.starts_with("tp-recorder") {
+                    Some(Part::Recording)
+                } else if ipc::client_of_thread(name).is_some_and(|id| api.contains(&id)) {
+                    Some(Part::Api)
+                } else {
+                    None
+                }
+            },
+            &procs,
+        );
+        let cores = self.cores as f64;
+        let pct = |cpu: u64| if secs > 0.0 { (cpu as f64 / 1e7 / secs * 100.0 / cores) as f32 } else { 0.0 };
+        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let f = self.config.features.clone();
+        let cost = |key: &str, part: Option<Part>, detail: String| {
+            let u = part.and_then(|p| usage.get(&p)).cloned().unwrap_or_default();
+            FeatureCost { feature: key.into(), cpu_pct: pct(u.cpu), memory: u.memory, threads: u.threads, processes: u.processes, detail }
+        };
+        let off = || "switched off".to_string();
+        let plugins = self.plugins.statuses().len();
+        let vb = &self.config.vban;
+        let streams = vb.incoming.len() + vb.outgoing.len();
+        // Streams a channel uses (only those have a thread).
+        let in_use = vb.incoming.iter().filter(|i| self.config.strips.iter().any(|s| s.source == StripSource::Vban { stream: i.id })).count()
+            + vb.outgoing.iter().filter(|o| self.config.buses.iter().any(|b| b.output == BusOutput::Vban { stream: o.id })).count();
+        let recording = self.recording.as_ref().is_some_and(|r| r.is_active());
+        let hotkeys = self.hotkey_list.len();
+        let diag = self.diag_busy.saturating_sub(self.diag_reported);
+        self.diag_reported = self.diag_busy;
+        let mut v = vec![
+            cost("vst3", Some(Part::Vst3), if !f.vst3 { off() } else if plugins == 0 { "no plugins in use".into() } else { format!("{} running", plural(plugins, "plugin", "plugins")) }),
+            cost("network", Some(Part::Network), if !self.config.vban.enabled { off() } else if streams == 0 { "on, no streams".into() } else if in_use == 0 { format!("{} set up, none in use by a channel", plural(streams, "stream", "streams")) } else { format!("{} set up, {in_use} in use", plural(streams, "stream", "streams")) }),
+            cost("recording", Some(Part::Recording), if !f.recording { off() } else if recording { "recording now".into() } else { "nothing runs until you record".into() }),
+            cost("hotkeys", None, if !f.hotkeys { off() } else if hotkeys == 0 { "no hotkeys set".into() } else { format!("{} registered; Windows wakes the tray's thread only when one is pressed", plural(hotkeys, "hotkey", "hotkeys")) }),
+            cost("api_clients", Some(Part::Api), if !f.api_clients { off() } else if api.is_empty() { "no apps connected".into() } else { format!("{} connected", plural(api.len(), "app", "apps")) }),
+            cost("diagnostics", None, if !f.diagnostics { off() } else { "gathered only while the Diagnostics page is open".into() }),
+        ];
+        // Statistics are gathered on the control thread: the time that took.
+        if let Some(d) = v.last_mut() {
+            d.cpu_pct = if secs > 0.0 { (diag.as_secs_f64() / secs * 100.0 / cores) as f32 } else { 0.0 };
+        }
+        v
     }
 
     fn session_result(&mut self, id: ClientId, r: windows::core::Result<bool>) {
@@ -952,7 +1068,7 @@ impl Server {
         while !self.shutdown {
             let timeout = self.next_wake().saturating_duration_since(Instant::now());
             match rx.recv_timeout(timeout) {
-                Ok(Ctl::Connected { id, tx }) => {
+                Ok(Ctl::Connected { id, tx, own }) => {
                     let _ = tx.try_send(Event::Hello {
                         server: "tidepool-engine".into(),
                         protocol: PROTOCOL_VERSION,
@@ -962,6 +1078,7 @@ impl Server {
                         id,
                         Client {
                             name: String::new(),
+                            own,
                             tx,
                             meter_interval: None,
                             last_meter: Instant::now(),

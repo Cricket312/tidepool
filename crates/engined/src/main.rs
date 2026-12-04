@@ -27,6 +27,7 @@ mod cables;
 mod cabletest;
 mod client;
 mod config;
+mod costs;
 mod defaults;
 mod ipc;
 mod log;

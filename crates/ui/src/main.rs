@@ -8,6 +8,7 @@
 mod conn;
 mod prefs;
 mod effects;
+mod features_ui;
 mod fx_live;
 mod files;
 mod layout;
@@ -94,6 +95,8 @@ struct App {
     prefs: prefs::Prefs,
     /// Settings → Appearance: what Windows says, fonts, the launch scale.
     look: look::LookState,
+    /// Settings → Features: what each part costs, as last measured.
+    costs: Vec<tidepool_proto::features::FeatureCost>,
     /// Commands made in a demo window, applied to its own mix only.
     demo_cmds: RefCell<Vec<Command>>,
     data_dir: Option<String>,
@@ -113,8 +116,9 @@ const RATES: [u32; 3] = [44_100, 48_000, 96_000];
 const PAGE_ROUTING: i32 = 1;
 const PAGE_APPS: i32 = 2;
 const PAGE_AUDIO: i32 = 3;
-const PAGE_DIAGNOSTICS: i32 = 4;
+pub(crate) const PAGE_DIAGNOSTICS: i32 = 4;
 pub(crate) const PAGE_SETTINGS: i32 = 5;
+pub(crate) const PAGE_RECORD: i32 = 6;
 const METER_RATES: [u32; 3] = [15, 30, 60];
 
 enum StripSourceChoice {
@@ -179,6 +183,7 @@ impl App {
 
     fn config_changed(&mut self) {
         self.refresh_layout_lists();
+        self.refresh_features();
         self.refresh_presets();
         self.refresh_asio();
         self.refresh_vban();
@@ -833,6 +838,10 @@ impl App {
                 }
             }
             Event::Stats(s) => self.show_stats(s),
+            Event::Costs { costs } => {
+                self.costs = costs;
+                self.refresh_features();
+            }
             // The window has the factory presets built in.
             Event::FactoryPresets { .. } => {}
             Event::Error { message } => {
@@ -1116,6 +1125,7 @@ fn main() -> Result<(), slint::PlatformError> {
             presets_note: String::new(),
             pb: Default::default(),
             look: look::LookState::new(&prefs.look),
+            costs: Vec::new(),
             demo_cmds: RefCell::new(Vec::new()),
             prefs,
             data_dir,
@@ -1128,6 +1138,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     look::connect(&ui);
     layout::connect(&ui);
+    features_ui::connect(&ui);
 
     // Developer flags for scripted screenshots and testing (not user-facing):
     // --dev-page N, --dev-select strip:ID|bus:ID, --dev-tab N, --dev-menu ID,
@@ -1708,6 +1719,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 PAGE_ROUTING => a.refresh_routing(),
                 PAGE_APPS => a.send(Request::ListSessions),
                 PAGE_DIAGNOSTICS => a.send(Request::GetStats),
+                PAGE_SETTINGS => a.send(Request::GetCosts),
                 _ => {}
             }
         });
@@ -1724,6 +1736,7 @@ fn main() -> Result<(), slint::PlatformError> {
             match a.page {
                 PAGE_APPS | PAGE_AUDIO if ticks % 4 == 0 => a.send(Request::ListSessions),
                 PAGE_DIAGNOSTICS if ticks % 2 == 0 => a.send(Request::GetStats),
+                PAGE_SETTINGS if ticks % 4 == 0 => a.send(Request::GetCosts),
                 _ => {}
             }
         });

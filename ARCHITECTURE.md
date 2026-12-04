@@ -237,6 +237,8 @@ A Windows named pipe, `\\.\pipe\tidepool-engine-<user>`, carrying newline-delimi
 - **DACL:** grants the current user and SYSTEM only.
 - **No network clients:** `PIPE_REJECT_REMOTE_CLIENTS`.
 - **Single instance:** the first pipe instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`.
+- **Other apps switch:** at connect the engine reads the client's process id (`GetNamedPipeClientProcessId`) and its program file. Only `tidepool.exe` from the engine's own folder counts as the window; while Settings → Features → Other apps is off, anything else gets one error line and the pipe closes. This is a switch for people who use no other apps, not access control between apps (Phase 7 step 7).
+- **Measuring what parts cost:** `get_costs` reads every engine thread's CPU time by its name (`tp-vban-out`, `tp-recorder`, `plugin 12`, `tp-client3-r`; Rust names threads for Windows), plus the plugin processes' CPU and memory through their handles, and reports the difference since the previous call.
 - **No impersonation:** clients connect with `SECURITY_IDENTIFICATION`.
 
 ## Interface

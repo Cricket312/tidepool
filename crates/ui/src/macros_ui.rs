@@ -310,6 +310,8 @@ impl App {
             "Press a key with Ctrl, Alt or Win (F13–F24, Pause and media keys work alone). Esc cancels.".to_string()
         } else if !self.mu.hotkey_note.is_empty() {
             self.mu.hotkey_note.clone()
+        } else if m.hotkey.is_some() && !cfg.features.hotkeys {
+            "Hotkeys are switched off (Settings → Features), so this one does nothing for now.".into()
         } else if let Some(p) = problem(m.id) {
             format!("Not working: {p}.")
         } else if m.hotkey.is_some() {

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use tidepool_dsp::{eq::default_bands, CompressorParams, EqBand, NoiseGateParams, MAX_EQ_BANDS};
 
 use crate::macros::{MacroButton, MacroId, MAX_MACROS};
+use crate::features::{Feature, Features};
 use crate::surround::{BusLayout, SurroundPosition};
 use crate::vban::{check_address, check_name, VbanFormat, VbanIncoming, VbanOutgoing, VbanSettings, DEFAULT_PORT, MAX_STREAMS};
 use crate::effects::{Effect, EffectId, EffectKind, EffectType, PluginParams, PluginState, MAX_EFFECTS};
@@ -749,6 +750,8 @@ pub struct MixerConfig {
     pub macros: Vec<MacroButton>,
     /// Network audio (VBAN). Off unless switched on.
     pub vban: VbanSettings,
+    /// Optional parts that can be switched off (Settings → Features).
+    pub features: Features,
     /// Next id handed out to a new strip, bus or cable. Shared counter so
     /// ids are unique across all kinds.
     pub next_id: u32,
@@ -847,6 +850,9 @@ pub enum Command {
     /// Network audio (VBAN): the master switch (nothing is sent or received
     /// while it's off), and streams to and from the local network.
     SetVbanEnabled { on: bool },
+    /// Switch an optional part on or off (Settings → Features). What's off
+    /// doesn't start; see `features::Features`.
+    SetFeature { feature: Feature, on: bool },
     AddVbanIncoming { name: String, from: String, port: Option<u16> },
     AddVbanOutgoing { name: String, to: String, port: Option<u16>, format: Option<VbanFormat> },
     /// Either kind; strips and buses using it fall back to none.
@@ -1003,6 +1009,7 @@ impl MixerConfig {
             plugin_folders: Vec::new(),
             macros: Vec::new(),
             vban: VbanSettings::default(),
+            features: Features::default(),
             next_id: 1,
         };
         c.apply(&Command::AddBus { name: Some("A1 Main".into()), output: Some(BusOutput::device(None)) }).ok();
@@ -1688,6 +1695,7 @@ impl MixerConfig {
                 }
             }
             SetVbanEnabled { on } => self.vban.enabled = on,
+            SetFeature { feature, on } => self.features.set(feature, on),
             AddVbanIncoming { name, from, port } => {
                 if self.vban.incoming.len() >= MAX_STREAMS {
                     return Err(format!("at most {MAX_STREAMS} incoming streams"));

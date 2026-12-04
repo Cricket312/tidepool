@@ -256,14 +256,29 @@ impl PluginHub {
         !self.slots.is_empty()
     }
 
+    /// The plugin processes running now (id and handle), for measuring
+    /// what they cost (Settings → Features). Handles stay ours.
+    #[cfg(windows)]
+    pub fn processes(&self) -> Vec<(u32, windows::Win32::Foundation::HANDLE)> {
+        use std::os::windows::io::AsRawHandle;
+        self.slots
+            .values()
+            .filter_map(|s| s.proc.as_ref())
+            .map(|p| (p.child.id(), windows::Win32::Foundation::HANDLE(p.child.as_raw_handle())))
+            .collect()
+    }
+
     /// Bring the processes in line with the config: start plugins that
     /// were added, stop removed ones, restart ones whose plugin, state (a
     /// preset was loaded) or sample rate changed. `period`: the main
     /// output's period, frames (sizes the hand-over buffer).
     pub fn sync(&mut self, config: &MixerConfig, sample_rate: u32, period: u32) {
         self.sample_rate = sample_rate;
+        // VST3 switched off (Settings → Features): no plugin runs, and
+        // plugin effects pass audio through.
         let want: Vec<(u32, PluginParams)> = config
             .all_effects()
+            .filter(|_| config.features.vst3)
             .filter_map(|(_, e)| match &e.kind {
                 EffectKind::Plugin(p) => Some((e.id, p.clone())),
                 _ => None,
@@ -821,6 +836,19 @@ mod tests {
         assert!(status(&hub, id).message.unwrap().starts_with("it stopped responding"));
         pump(&mut hub, &rx, Some(&link), "the restart", |h| status(h, id).run == PluginRun::Running);
         assert_eq!(status(&hub, id).restarts, 2);
+
+        // VST3 switched off (Settings → Features): its process stops and the
+        // effect passes audio through; back on, it starts again.
+        assert_eq!(hub.processes().len(), 1);
+        config.apply(&Command::SetFeature { feature: tidepool_proto::features::Feature::Vst3, on: false }).unwrap();
+        hub.sync(&config, 48_000, PERIOD);
+        assert!(!hub.has_plugins() && hub.processes().is_empty());
+        assert!(!link.is_running());
+        config.apply(&Command::SetFeature { feature: tidepool_proto::features::Feature::Vst3, on: true }).unwrap();
+        hub.sync(&config, 48_000, PERIOD);
+        let link = plugins::link(id);
+        pump(&mut hub, &rx, None, "the plugin back on", |h| status(h, id).run == PluginRun::Running);
+        assert!(link.is_running());
 
         // Removed: its process stops.
         config.apply(&Command::RemoveEffect { target, effect: id }).unwrap();

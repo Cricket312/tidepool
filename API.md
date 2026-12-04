@@ -5,6 +5,7 @@ The engine serves every client (the Tidepool window, the macro pad companion, Aq
 - **Pipe:** `\\.\pipe\tidepool-engine-<USERNAME>` (non-alphanumeric characters removed from the user name).
 - **Framing:** one JSON object per line, UTF-8, `\n`-terminated. Lines are limited to 1 MiB.
 - **Access:** current Windows user and SYSTEM only. Remote clients are rejected. Low-integrity processes and AppContainers can't connect.
+- **Other apps can be switched off** (Settings → Features → Other apps, or `set_feature {feature: "api_clients", on: false}`). Then only Tidepool's own window connects, recognised by its program file (`tidepool.exe` next to the engine). Any other process, `tidepool-engine --send` included, gets one `error` ("Tidepool doesn't accept other apps right now…") and the pipe closes; apps already connected get the same and are disconnected.
 - **Versioning:** `protocol` is currently `2` (2 added virtual cables, route delays and permission requests). Clients should check `Event::Hello.protocol` and ignore unknown fields.
 - **Types:** the canonical definitions are in `crates/proto/src/ipc.rs` and `crates/proto/src/model.rs`.
 
@@ -28,12 +29,13 @@ The engine serves every client (the Tidepool window, the macro pad companion, Aq
 | `set_session_volume` | `session` (id), `volume` 0–1 | `sessions` broadcast |
 | `set_session_mute` | `session`, `on` | `sessions` broadcast |
 | `set_app_device` | `pid`, `flow` ("render"/"capture"), `device_id` (null = Windows default) | `sessions` broadcast; needs permission (`set_app_devices_permission`), otherwise a `permission_request` with kind `change_app_devices` |
-| `get_stats` | | `stats` (averages since this client's previous `get_stats`) |
+| `get_stats` | | `stats` (averages since this client's previous `get_stats`); `error` while diagnostics are switched off |
+| `get_costs` | | `costs {costs: [{feature, cpu_pct, memory, threads, processes, detail}]}`: what each optional part costs now (Settings → Features), measured from its own threads and processes. `feature` is `vst3`, `network`, `recording`, `hotkeys`, `api_clients` or `diagnostics`; `cpu_pct` is the share of the whole CPU since the previous `get_costs` from any client (one measurement is shared, so ask from one place); `memory` counts its own processes only (plugin hosts) |
 | `start_recording` | | `status` broadcast with `recording` (or `error`: no tracks chosen, already recording, folder not writable) |
 | `stop_recording` | | `status` broadcast; the files are finished |
 | `list_factory_presets` | | `factory_presets`: `effects` (`key`, `name` and the effect's settings) and `chains` (`key`, `name`, `about`, `effects`) |
 | `list_plugins` | | `plugin_list` (the last scan) |
-| `scan_plugins` | | `plugin_list` broadcast with `scanning: true` now, and the result when done (a few seconds per plugin file at most) |
+| `scan_plugins` | | `plugin_list` broadcast with `scanning: true` now, and the result when done (a few seconds per plugin file at most); `error` while VST3 plugins are switched off |
 | `open_plugin_editor` | `effect` (a plugin effect's id) | the plugin's own window opens (or comes forward); `plugins` broadcast with `editor_open`, or `error` |
 | `restart_plugin` | `effect` | `plugins` broadcast (starting); for a plugin that stopped |
 | `run_macro` | `id` (a macro button) | its actions run as commands (each broadcast as `applied`), then a `status` broadcast; `error` listing the actions that failed (the others still ran) |
@@ -80,6 +82,8 @@ The EQ commands above (`set_eq`, `set_eq_band`, `set_eq_enabled`) edit the chain
 Buses (at most 64): `add_bus {name?, output?}`, `remove_bus`, `move_bus {bus, to_index}` (the first bus with a device is the engine clock, so moving buses reopens streams), `set_bus_name`, `set_bus_color`, `set_bus_output {bus, output}`, `set_bus_fader {bus, db}`, `set_bus_mute`, `set_bus_limiter {bus, on}`.
 
 Engine: `set_engine {settings: {sample_rate, low_latency, output_latency: "standard"|"low", asio?: {driver, buffer_frames?}}}`. With `asio` set (a driver name from `status.asio.drivers`), that ASIO driver runs the engine; strips take its inputs with the source `{"type":"asio","channels":{...like an input...}}` and buses play into its outputs with `{"type":"asio","channels":{...like a device output...}}`. `status.asio: {built, drivers, running?, error?, inputs, outputs, buffer_frames, latency_ms, sample_format}`; `built: false` means this build has no ASIO support (it's an optional GPLv3 module: `--features asio`).
+
+Optional parts (Settings → Features; in the config as `features: {vst3, recording, hotkeys, api_clients, diagnostics}`, all on when missing): `set_feature {feature: "vst3"|"recording"|"hotkeys"|"api_clients"|"diagnostics", on}`. What's off doesn't start: no plugin processes (plugin effects pass audio through) and no scanning; recording can't start (switching it off while recording is refused); no hotkeys are registered; other apps are turned away (above); statistics aren't gathered. Network audio has its own switch, `set_vban_enabled`.
 
 Network audio (VBAN; in the config as `vban: {enabled, incoming: [{id, name, from, port}], outgoing: [{id, name, to, port, format}]}`): `set_vban_enabled {on}` (off by default: nothing is sent or received while it's off), `add_vban_incoming {name, from, port?}`, `add_vban_outgoing {name, to, port?, format?: "int16"|"int24"|"float32"}` (names 1–16 characters; addresses IPv4 on the local network, private, link-local or loopback, others refused; port 6980 by default; at most 16 of each), `remove_vban_stream {id}` (strips and buses using it fall back to none). Sources `{"type":"vban","stream":<incoming id>}`, outputs `{"type":"vban","stream":<outgoing id>}`. A sender must run at the engine's sample rate (the status names the rate it has otherwise). An incoming loopback stream that a strip hears while its audio reaches the bus sending that stream is refused as a feedback loop.
 

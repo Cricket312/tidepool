@@ -33,7 +33,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken};
@@ -102,6 +102,18 @@ impl Pipe {
     pub fn write(&self, buf: &[u8]) -> io::Result<usize> {
         let h = self.h;
         self.run_overlapped(|ov| unsafe { WriteFile(h, Some(buf), None, Some(ov)) }).map(|n| n as usize)
+    }
+
+    /// Server side: the process id of the connected client.
+    pub fn client_pid(&self) -> Option<u32> {
+        let mut pid = 0u32;
+        unsafe { GetNamedPipeClientProcessId(self.h, &mut pid) }.ok().map(|_| pid).filter(|&p| p != 0)
+    }
+
+    /// Server side: end the connection now. A read waiting on another
+    /// thread returns, and the client sees the pipe close.
+    pub fn disconnect(&self) {
+        let _ = unsafe { DisconnectNamedPipe(self.h) };
     }
 
     /// Connect to a server. Waits up to `timeout_ms` if all instances are busy.

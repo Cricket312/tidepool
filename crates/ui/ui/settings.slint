@@ -1,4 +1,5 @@
-// Settings: appearance, the engine, presets, plugin folders, about.
+// Settings: appearance, the interface, optional features, the engine,
+// presets, plugin folders, about.
 
 import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -47,6 +48,27 @@ export global Appearance {
 }
 
 // A setting: its name and an optional hint on the left, its control on the right.
+// Settings → Features: optional parts, what each costs now (measured by the
+// engine), and switches. Filled from Rust (features_ui.rs).
+export struct FeatureRow {
+    key: string,
+    title: string,
+    hint: string,
+    // "Now: 0.3 % CPU · 2 threads · 1 plugin running", or why there's none.
+    cost: string,
+    on: bool,
+}
+
+export global Features {
+    in property <[FeatureRow]> rows;
+    // What's switched off, for the rest of the window.
+    in property <bool> vst3: true;
+    in property <bool> recording: true;
+    in property <bool> hotkeys: true;
+    in property <bool> diagnostics: true;
+    callback toggle(string /* key */);
+}
+
 component SettingRow inherits HorizontalLayout {
     in property <string> title;
     in property <string> hint;
@@ -76,7 +98,7 @@ component Swatch inherits Rectangle {
 
 export component SettingsPage inherits VerticalLayout {
     spacing: Theme.s4;
-    PageHeader { title: "Settings"; subtitle: "Appearance and interface behaviour. Audio settings live on the Audio page."; }
+    PageHeader { title: "Settings"; subtitle: "Appearance, the interface and optional features. Audio settings live on the Audio page."; }
     ScrollView {
         VerticalLayout {
             spacing: Theme.s3;
@@ -183,7 +205,7 @@ export component SettingsPage inherits VerticalLayout {
                     }
                     SettingRow {
                         title: "Sidebar pages";
-                        hint: "Mixer and Settings always stay.";
+                        hint: "Mixer and Settings always stay. Pages of switched-off features (below) are hidden too.";
                         HorizontalLayout {
                             horizontal-stretch: 0;
                             spacing: Theme.s1;
@@ -214,6 +236,31 @@ export component SettingsPage inherits VerticalLayout {
                                 VerticalLayout { alignment: center; Chip { label: "Minimal"; width: 70px; height: 24px; on: r.minimal; clicked => { Layout.shown-toggle(r.kind, r.id, true); } } }
                             }
                         }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s4;
+                    Text { text: "Features"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    Text {
+                        text: "Switch off what you don't use: it doesn't start at all, so it costs nothing. The figures are measured now, from each part's own threads and processes.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-sm;
+                        wrap: word-wrap;
+                    }
+                    for r in Features.rows : HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: r.title; color: Theme.text; font-size: Theme.f-lg; }
+                            Text { text: r.hint; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                            Text { text: r.cost; color: r.on ? Theme.text-2 : Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        VerticalLayout { alignment: center; Switch { on: r.on; toggled => { Features.toggle(r.key); } } }
                     }
                 }
             }
@@ -266,8 +313,9 @@ export component SettingsPage inherits VerticalLayout {
                         spacing: Theme.s2;
                         Text { text: "VST3 plugins"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
                         GhostButton { label: "Add folder…"; clicked => { Store.plug-folder-add(); } }
-                        GhostButton { label: Store.plug-scanning ? "Scanning…" : "Scan for plugins"; clicked => { Store.plug-scan(); } }
+                        if Features.vst3 : GhostButton { label: Store.plug-scanning ? "Scanning…" : "Scan for plugins"; clicked => { Store.plug-scan(); } }
                     }
+                    if !Features.vst3 : Text { text: "Switched off (Features, above): no plugin runs and there's no scanning."; color: Theme.warn; font-size: Theme.f-sm; wrap: word-wrap; }
                     Text { text: Store.plug-summary; color: Theme.text-3; font-size: Theme.f-sm; wrap: word-wrap; }
                     Text { text: Store.plug-folders-text; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
                     for f in Store.plug-extra-folders : Rectangle {

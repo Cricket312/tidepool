@@ -2,7 +2,7 @@
 
 ## Automated
 
-`cargo test --workspace`: 224 tests (and one documentation example), all passing as of 2026-12-04, in debug and release builds (the full-size mixer benchmark runs only in release), plus two real-time engine tests that are skipped by default (`cargo test --release -p tidepool-engine -- --ignored`; see Phase 2, step 5 and Phase 3 multichannel cables).
+`cargo test --workspace`: 228 tests (and one documentation example), all passing as of 2026-12-04, in debug and release builds (the full-size mixer benchmark runs only in release), plus two real-time engine tests that are skipped by default (`cargo test --release -p tidepool-engine -- --ignored`; see Phase 2, step 5 and Phase 3 multichannel cables).
 
 | Crate | Tests | Covers |
 |---|---|---|
@@ -466,3 +466,16 @@ Every test uses the loopback address (127.0.0.1): nothing goes out on the networ
 | Window per mode (WM_CLOSE posted to the demo window) | Closing saved the vertical window (680 × 1000) and the minimal one (400 × 374: exactly its seven rows) under their own modes |
 | Minimal and performance modes ask for no meters | The window asks the engine for a meter rate of 0, as when it is minimized (read in the code, not measured) |
 | Not tested | Switching modes while the window is open (each screenshot opened its mode from ui.json); the top-bar menu and Settings → Interface both call `set_mode`, which saves the old mode's window first |
+
+## Phase 7, step 3: optional features (2026-12-04)
+
+| Check | Result |
+|---|---|
+| Config (unit test) | A config from before step 3 loads with every part on; switches round-trip; `api_clients` parses as the command's feature name |
+| Costs (unit tests) | A named thread spinning for 300 ms is found by its name and measured at more than a third of a core; the test runner isn't taken for Tidepool's window; pipe threads (`tp-client7-r`) map to their client |
+| VST3 off (unit test, with Tidepool's test plugin) | Switching it off stopped the plugin's process and its effect passed audio through; switching it on started the plugin again |
+| Window (unit test) | Each switch maps to its command (network audio to `set_vban_enabled`); cost lines read "Off: none of it runs.", "Measuring…", "Now: 2.3 % CPU · 2 processes, 85 MB · 2 threads · 2 plugins running" |
+| Silent scratch engine (no inputs or outputs, own data folder) | `get_costs` answered for all six parts. With recording off, `start_recording` was refused; with diagnostics off, `get_stats`; with VST3 off, `scan_plugins`. Switching other apps off from a script disconnected that script with the reason, and the next script was turned away at connect (engine log: "turned away an app") |
+| Window on that engine (clicks posted to it only) | It connected while other apps were off (recognised by its program file). The Record and Diagnostics pages left the sidebar while those were off and Record came back when switched on. Switching VST3, recording and other apps back on from the card worked |
+| A part at work | Two VBAN streams to and from this PC (127.0.0.1) and a silent bus sending one: the card showed the sender's thread at 0.07 % CPU; with a script subscribed to meters, "Other apps" showed its 2 pipe threads and "1 app connected" |
+| Not tested | Hotkeys off with a real hotkey set (the code path registers an empty list); a plugin's memory figure with a real plugin |

@@ -265,7 +265,7 @@ impl App {
         l.set_strip_width_items(ModelRc::new(VecModel::from(STRIP_WIDTHS.iter().map(|(n, _)| SharedString::from(*n)).collect::<Vec<_>>())));
         l.set_strip_width_index(crate::look::nearest(&STRIP_WIDTHS, v.strip_width) as i32);
         l.set_nav_labels(v.nav_labels);
-        l.set_nav_pages(ModelRc::new(VecModel::from(v.nav_pages())));
+        l.set_nav_pages(ModelRc::new(VecModel::from(self.sidebar_pages())));
         l.set_nav_on(ModelRc::new(VecModel::from((0..8).map(|p| !v.nav_hidden.contains(&p)).collect::<Vec<_>>())));
         l.set_inspector_width(v.inspector_width);
         l.set_inspector_height(v.inspector_height);
@@ -273,11 +273,20 @@ impl App {
     }
 
     /// The channel lists (after any change to the mix or the choices).
+    /// The sidebar's pages: the user's choice, without the pages of parts
+    /// that are switched off (Settings → Features).
+    pub(crate) fn sidebar_pages(&self) -> Vec<i32> {
+        let f = self.config.as_ref().map(|c| c.features.clone()).unwrap_or_default();
+        let off = |p: i32| (p == crate::PAGE_RECORD && !f.recording) || (p == crate::PAGE_DIAGNOSTICS && !f.diagnostics);
+        self.prefs.view.nav_pages().into_iter().filter(|&p| !off(p)).collect()
+    }
+
     pub(crate) fn refresh_layout_lists(&self) {
         let (Some(ui), Some(cfg)) = (self.ui(), self.config.as_ref()) else { return };
         let v = &self.prefs.view;
         let l = ui.global::<Layout>();
         let (s, b) = v.compact_lists(cfg);
+        l.set_nav_pages(ModelRc::new(VecModel::from(self.sidebar_pages())));
         l.set_compact_strips(ModelRc::new(VecModel::from(s)));
         l.set_compact_buses(ModelRc::new(VecModel::from(b)));
         let rows: Vec<RowRef> = v.minimal_rows(cfg).into_iter().map(|(kind, idx)| RowRef { kind, idx }).collect();

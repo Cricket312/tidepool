@@ -125,7 +125,8 @@ impl App {
             Some(PluginRun::Stopped) => 2,
             _ => 0,
         });
-        store.set_fx_plugin_status(status_text(st, rate).into());
+        let vst3 = self.config.as_ref().is_none_or(|c| c.features.vst3);
+        store.set_fx_plugin_status(if vst3 { status_text(st, rate) } else { "VST3 plugins are switched off (Settings → Features): audio passes through untouched.".into() }.into());
         store.set_fx_plugin_editor(st.is_some_and(|s| s.run == PluginRun::Running && s.has_editor));
         let note = match st {
             Some(s) if s.run == PluginRun::Running && s.params.is_empty() => "It shows no parameters here: use its own window.".to_string(),
@@ -178,6 +179,12 @@ impl App {
     /// Open the picker ("VST3 plugin…" in "Add effect"); scans first if
     /// there's never been a scan.
     pub(crate) fn start_plugin_pick(&mut self) {
+        if self.config.as_ref().is_some_and(|c| !c.features.vst3) {
+            if let Some(ui) = self.ui() {
+                ui.global::<Store>().set_notice("VST3 plugins are switched off (Settings → Features).".into());
+            }
+            return;
+        }
         self.plug_picking = true;
         if self.plugin_list.scanned_at == 0 && !self.plugin_list.scanning && !self.demo {
             self.send(Request::ScanPlugins);
@@ -208,7 +215,7 @@ pub fn connect(store: &Store) {
     });
     store.on_plug_scan(|| {
         with_app(|a| {
-            if !a.plugin_list.scanning && !a.demo {
+            if !a.plugin_list.scanning && !a.demo && a.config.as_ref().is_none_or(|c| c.features.vst3) {
                 a.send(Request::ScanPlugins);
             }
         });

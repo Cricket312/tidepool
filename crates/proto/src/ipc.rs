@@ -60,6 +60,9 @@ pub enum Request {
     RestartPlugin { effect: crate::effects::EffectId },
     /// Press a macro button (a toggle switches on or off).
     RunMacro { id: crate::macros::MacroId },
+    /// What each optional part (Settings → Features) costs now: CPU since
+    /// the previous `get_costs`, its threads, processes and memory.
+    GetCosts,
     /// Close and reopen every audio stream without changing settings.
     RestartAudio,
     /// Stop the engine process (UI "Exit" / tray "Exit").
@@ -85,6 +88,8 @@ pub enum Event {
     PluginList { list: PluginList },
     /// Plugin effects while they run (also in `EngineStatus::plugins`).
     Plugins { plugins: Vec<PluginStatus> },
+    /// Reply to `get_costs`.
+    Costs { costs: Vec<crate::features::FeatureCost> },
     Error { message: String },
     /// Ask a connected window to show itself (tray "Open mixer").
     Activate,

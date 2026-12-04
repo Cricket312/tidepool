@@ -8,6 +8,7 @@
 //! - [`ipc`]: messages exchanged over the engine's local named pipe.
 
 pub mod effects;
+pub mod features;
 pub mod ipc;
 pub mod macros;
 pub mod model;
