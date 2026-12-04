@@ -61,6 +61,9 @@ pub enum RtMsg {
     BusMono { slot: u16, on: bool },
     /// New output delay for a bus that already has a delay line.
     BusDelay { slot: u16, frames: u32 },
+    /// Fade every bus's output towards `to` (0 or 1) over the gain ramp:
+    /// silence before a profile switch, so nothing jumps (`Engine::fade_next`).
+    Fade { to: f32 },
 }
 
 /// Counters written by the clock thread, read by the control side.

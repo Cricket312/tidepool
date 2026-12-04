@@ -1,5 +1,5 @@
-// Settings: appearance, the interface, optional features, the engine,
-// presets, plugin folders, about.
+// Settings: appearance, the interface, profiles, optional features, the
+// engine, presets, plugin folders, about.
 
 import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -69,6 +69,93 @@ export global Features {
     callback toggle(string /* key */);
 }
 
+// Settings → Profiles and the top bar's menu. Filled from Rust (profiles_ui.rs).
+export struct ProfileRow {
+    id: int,
+    name: string,
+    active: bool,
+    // Its details are open.
+    open: bool,
+    apps: string,      // "obs64.exe, Discord"
+    devices: string,   // "Scarlett"
+    auto: string,      // "On its own while obs64.exe runs", or ""
+    hotkey: string,    // "Ctrl+Alt+1", or ""
+    problem: string,   // its hotkey couldn't be registered
+}
+
+export struct BackupRow {
+    name: string,
+    made: string,      // "2026-12-04 15:30"
+    what: string,      // "Daily · 3 profiles · 120 KB"
+}
+
+export global Profiles {
+    in property <[ProfileRow]> rows;
+    // The top bar: names, then "Profiles…".
+    in property <[string]> menu-items;
+    in property <int> active-index: -1;
+    in property <string> active-note;
+    in property <string> note;
+    // Switched off in Features, but some profile uses it.
+    in property <bool> auto-off;
+    in property <bool> hotkeys-off;
+    in-out property <string> new-name;
+    // "delete:5", "restore:<backup>": waiting for Yes or No.
+    in property <string> confirm;
+    in property <bool> capturing;
+    in property <string> hotkey-note;
+    in property <[BackupRow]> backups;
+    callback menu-selected(int);
+    callback save-new(string);
+    callback load(int);
+    callback toggle-open(int);
+    callback rename(int, string);
+    callback set-apps(int, string);
+    callback set-devices(int, string);
+    callback hotkey-start();
+    callback hotkey-key(string, bool, bool, bool, bool); // text, ctrl, alt, shift, win
+    callback hotkey-cancel();
+    callback hotkey-clear(int);
+    callback export(int);
+    callback import();
+    callback ask(string);
+    callback answer(bool);
+    callback back-up-now();
+}
+
+// A yes/no question in a card.
+component Confirm inherits Rectangle {
+    in property <string> text;
+    border-radius: Theme.r-sm;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.warn;
+    HorizontalLayout {
+        padding: Theme.s2;
+        spacing: Theme.s2;
+        Text { text: root.text; color: Theme.text; font-size: Theme.f-sm; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; PrimaryButton { label: "Yes"; danger: true; min-width: 56px; clicked => { Profiles.answer(true); } } }
+        VerticalLayout { alignment: center; GhostButton { label: "No"; min-width: 56px; clicked => { Profiles.answer(false); } } }
+    }
+}
+
+// A text setting that's sent when Enter is pressed or focus leaves it.
+component LabeledField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <string> value;
+    in property <string> placeholder;
+    callback done(string);
+    spacing: 2px;
+    Text { text: root.label; color: Theme.text-2; font-size: Theme.f-sm; }
+    f := Field {
+        text: root.value;
+        placeholder: root.placeholder;
+        accepted => { root.done(self.text); }
+    }
+    if root.hint != "" : Text { text: root.hint; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+}
+
 component SettingRow inherits HorizontalLayout {
     in property <string> title;
     in property <string> hint;
@@ -98,7 +185,7 @@ component Swatch inherits Rectangle {
 
 export component SettingsPage inherits VerticalLayout {
     spacing: Theme.s4;
-    PageHeader { title: "Settings"; subtitle: "Appearance, the interface and optional features. Audio settings live on the Audio page."; }
+    PageHeader { title: "Settings"; subtitle: "Appearance, the interface, profiles and optional features. Audio settings live on the Audio page."; }
     ScrollView {
         VerticalLayout {
             spacing: Theme.s3;
@@ -235,6 +322,166 @@ export component SettingsPage inherits VerticalLayout {
                                 VerticalLayout { alignment: center; Chip { label: "Compact"; width: 70px; height: 24px; on: r.compact; clicked => { Layout.shown-toggle(r.kind, r.id, false); } } }
                                 VerticalLayout { alignment: center; Chip { label: "Minimal"; width: 70px; height: 24px; on: r.minimal; clicked => { Layout.shown-toggle(r.kind, r.id, true); } } }
                             }
+                        }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "Profiles"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                        GhostButton { label: "Import…"; clicked => { Profiles.import(); } }
+                    }
+                    Text {
+                        text: "A profile is a whole setup: inputs and outputs, routing, effects, devices, macro buttons, recording, network audio, optional features, and this window's layout. Cables, permissions, presets and plugin folders are shared by every profile. Switching fades the sound out and back in, so nothing clicks.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-sm;
+                        wrap: word-wrap;
+                    }
+                    Text { text: Profiles.active-note; color: Theme.text-2; font-size: Theme.f-sm; wrap: word-wrap; }
+                    if Profiles.note != "" : Text { text: Profiles.note; color: Theme.accent; font-size: Theme.f-sm; wrap: word-wrap; }
+                    if Profiles.auto-off : Text { text: "Automatic profiles are switched off (Features, below), so no profile switches on its own."; color: Theme.warn; font-size: Theme.f-sm; wrap: word-wrap; }
+                    if Profiles.hotkeys-off : Text { text: "Hotkeys are switched off (Features, below), so profiles' hotkeys don't work."; color: Theme.warn; font-size: Theme.f-sm; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Field {
+                            horizontal-stretch: 1;
+                            placeholder: "Name, e.g. Streaming";
+                            text <=> Profiles.new-name;
+                            accepted => { if Profiles.new-name != "" { Profiles.save-new(Profiles.new-name); } }
+                        }
+                        PrimaryButton { label: "Save as new profile"; clicked => { if Profiles.new-name != "" { Profiles.save-new(Profiles.new-name); } } }
+                    }
+                    for p in Profiles.rows : Rectangle {
+                        border-radius: Theme.r-sm;
+                        background: Theme.card-hover;
+                        border-width: p.active ? 1px : 0px;
+                        border-color: Theme.accent;
+                        VerticalLayout {
+                            padding: Theme.s2;
+                            spacing: Theme.s2;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: p.name; color: Theme.text; font-size: Theme.f-md; font-weight: 600; overflow: elide; }
+                                    if p.auto != "" || p.hotkey != "" : Text {
+                                        text: p.auto + (p.auto != "" && p.hotkey != "" ? " · " : "") + (p.hotkey != "" ? "Hotkey " + p.hotkey : "");
+                                        color: p.problem != "" ? Theme.warn : Theme.text-3;
+                                        font-size: Theme.f-xs;
+                                        overflow: elide;
+                                    }
+                                }
+                                if p.active : VerticalLayout { alignment: center; Chip { label: "Active"; on: true; height: 24px; min-width: 64px; } }
+                                if !p.active : VerticalLayout { alignment: center; PrimaryButton { label: "Switch to"; min-width: 80px; clicked => { Profiles.load(p.id); } } }
+                                VerticalLayout { alignment: center; GhostButton { label: p.open ? "Close" : "Edit"; min-width: 60px; clicked => { Profiles.toggle-open(p.id); } } }
+                            }
+                            if p.open : VerticalLayout {
+                                spacing: Theme.s2;
+                                LabeledField { label: "Name"; value: p.name; done(t) => { Profiles.rename(p.id, t); } }
+                                LabeledField {
+                                    label: "Switch to it while one of these apps runs";
+                                    hint: "Program files, separated by commas: obs64.exe, Discord.exe. When the last one closes, the profile before comes back (unless you switched yourself). Press Enter to keep.";
+                                    placeholder: "None";
+                                    value: p.apps;
+                                    done(t) => { Profiles.set-apps(p.id, t); }
+                                }
+                                LabeledField {
+                                    label: "…or while one of these devices is plugged in";
+                                    hint: "A device's name or part of it, separated by commas: Scarlett, Headset.";
+                                    placeholder: "None";
+                                    value: p.devices;
+                                    done(t) => { Profiles.set-devices(p.id, t); }
+                                }
+                                HorizontalLayout {
+                                    spacing: Theme.s2;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text { text: "Hotkey"; color: Theme.text-2; font-size: Theme.f-sm; }
+                                        if p.problem != "" : Text { text: p.problem; color: Theme.warn; font-size: Theme.f-xs; wrap: word-wrap; }
+                                        if Profiles.hotkey-note != "" : Text { text: Profiles.hotkey-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                                    }
+                                    capture := FocusScope {
+                                        width: 170px;
+                                        height: 30px;
+                                        key-pressed(e) => {
+                                            if !Profiles.capturing {
+                                                return reject;
+                                            }
+                                            if e.text == Key.Escape {
+                                                Profiles.hotkey-cancel();
+                                                return accept;
+                                            }
+                                            Profiles.hotkey-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta);
+                                            accept
+                                        }
+                                        Rectangle {
+                                            border-radius: Theme.r-sm;
+                                            background: Theme.raised;
+                                            border-width: 1px;
+                                            border-color: Profiles.capturing ? Theme.accent : Theme.border;
+                                            Text {
+                                                text: Profiles.capturing ? "Press the keys…" : p.hotkey == "" ? "Set a hotkey…" : p.hotkey;
+                                                color: Profiles.capturing ? Theme.accent : p.hotkey == "" ? Theme.text-3 : Theme.text;
+                                                font-size: Theme.f-md;
+                                            }
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    Profiles.hotkey-start();
+                                                    capture.focus();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if p.hotkey != "" : VerticalLayout { alignment: center; GhostButton { label: "Clear"; min-width: 56px; clicked => { Profiles.hotkey-clear(p.id); } } }
+                                }
+                                HorizontalLayout {
+                                    spacing: Theme.s2;
+                                    alignment: start;
+                                    GhostButton { label: "Export…"; clicked => { Profiles.export(p.id); } }
+                                    GhostButton { label: "Delete…"; clicked => { Profiles.ask("delete:" + p.id); } }
+                                }
+                                if Profiles.confirm == "delete:" + p.id : Confirm {
+                                    text: p.active ? "Delete \"" + p.name + "\"? The setup stays as it is, but no profile will be active. A backup is made first." : "Delete \"" + p.name + "\"? A backup is made first.";
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        padding-top: Theme.s2;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: "Backups"; color: Theme.text; font-size: Theme.f-md; font-weight: 600; }
+                            Text { text: "Every profile and the setup: one a day, one before a profile is deleted or a backup restored, and any you make. The newest 20 are kept."; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                        }
+                        VerticalLayout { alignment: center; GhostButton { label: "Back up now"; clicked => { Profiles.back-up-now(); } } }
+                    }
+                    for b in Profiles.backups : VerticalLayout {
+                        spacing: Theme.s1;
+                        Rectangle {
+                            height: 34px;
+                            border-radius: Theme.r-sm;
+                            background: Theme.card-hover;
+                            HorizontalLayout {
+                                padding-left: Theme.s2;
+                                padding-right: Theme.s1;
+                                spacing: Theme.s2;
+                                Text { text: b.made; color: Theme.text; font-size: Theme.f-md; vertical-alignment: center; }
+                                Text { text: b.what; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                VerticalLayout { alignment: center; GhostButton { label: "Restore…"; min-width: 72px; height: 26px; clicked => { Profiles.ask("restore:" + b.name); } } }
+                            }
+                        }
+                        if Profiles.confirm == "restore:" + b.name : Confirm {
+                            text: "Put back every profile and the setup as they were on " + b.made + "? A backup of how things are now is made first. Cables and permissions stay as they are.";
                         }
                     }
                 }

@@ -389,7 +389,7 @@ pub fn reopen_window() {
     // The new window opens where this one is.
     with_app(|a| {
         a.save_geometry();
-        a.prefs.save(a.data_dir.as_deref());
+        a.save_prefs();
     });
     let Ok(exe) = std::env::current_exe() else { return };
     let mut args: Vec<std::ffi::OsString> = Vec::new();
@@ -487,7 +487,7 @@ impl App {
     fn change_look(&mut self, f: impl FnOnce(&mut Look)) {
         f(&mut self.prefs.look);
         self.look.message.clear();
-        self.prefs.save(self.data_dir.as_deref());
+        self.save_prefs();
         self.apply_look();
     }
 

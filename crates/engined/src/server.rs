@@ -21,7 +21,28 @@ use crate::defaults::{DefaultsGuard, Outcome};
 use crate::plugins::{HubEvent, PluginHub, PluginMsg};
 use crate::tray::{Tray, TrayAction};
 use crate::{autostart, config::ConfigStore, costs, info, ipc, procstats, warn};
+use crate::profiles::{AutoSwitcher, ProfileStore, BACKUP_EVERY};
 use tidepool_proto::features::{Feature, FeatureCost};
+use tidepool_proto::ipc::ProfileStatus;
+use tidepool_proto::profiles::{ProfileFile, ProfileId};
+
+/// What a registered hotkey does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum HotkeyFor {
+    Macro(MacroId),
+    Profile(ProfileId),
+}
+
+/// Why a profile is switched to.
+#[derive(Clone, Debug, PartialEq)]
+enum Why {
+    /// By the user: the window, a hotkey, a macro button, the API.
+    Hand,
+    /// Its rule applies (the reason, for the status).
+    Auto(String),
+    /// Back to the profile before an automatic switch.
+    Back,
+}
 
 pub type ClientId = u64;
 
@@ -130,14 +151,27 @@ pub struct Server {
     last_plugin_status: Instant,
     /// Macro hotkeys as registered: the macro of each, the list sent to
     /// the tray, and the ones that failed.
-    hotkey_map: Vec<MacroId>,
+    hotkey_map: Vec<HotkeyFor>,
     hotkey_list: Vec<(u32, u32, String)>,
-    hotkey_errors: HashMap<MacroId, String>,
+    hotkey_errors: HashMap<HotkeyFor, String>,
     /// Settings → Features: CPU per part, and the time spent gathering
     /// statistics (all of it, and as of the last `get_costs`).
     costs: costs::CostMeter,
     diag_busy: Duration,
     diag_reported: Duration,
+    /// Profiles: their files and backups; the active profile's window
+    /// layout; automatic switching (when it last looked, why the active
+    /// profile was switched to, the time it took); a switch whose new
+    /// streams must fade in.
+    profiles: ProfileStore,
+    profile_ui: Option<serde_json::Value>,
+    auto: AutoSwitcher,
+    auto_reason: Option<String>,
+    last_auto: Instant,
+    auto_busy: Duration,
+    auto_reported: Duration,
+    switch_fade: bool,
+    last_backup_check: Instant,
 }
 
 impl Server {
@@ -174,6 +208,8 @@ impl Server {
         let engine = Engine::start(&config, ev_tx.clone(), &cables.ports(), &DefaultOverride::default());
         info!("audio started at {} Hz", config.engine.sample_rate);
         let plugins = PluginHub::new(store.dir(), ctl_tx.clone());
+        let profiles = ProfileStore::new(store.dir());
+        let profile_ui = config.profiles.active.and_then(|id| profiles.read(id).ok()).and_then(|f| f.ui);
         let tray = Tray::start(ctl_tx);
         if tray.is_none() {
             warn!("tray icon unavailable");
@@ -215,7 +251,17 @@ impl Server {
             costs: costs::CostMeter::new(),
             diag_busy: Duration::ZERO,
             diag_reported: Duration::ZERO,
+            profiles,
+            profile_ui,
+            auto: AutoSwitcher::default(),
+            auto_reason: None,
+            last_auto: Instant::now(),
+            auto_busy: Duration::ZERO,
+            auto_reported: Duration::ZERO,
+            switch_fade: false,
+            last_backup_check: Instant::now(),
         };
+        s.daily_backup();
         ipc::OTHER_APPS.store(s.config.features.api_clients, std::sync::atomic::Ordering::Relaxed);
         s.sync_plugins();
         s.sync_hotkeys();
@@ -245,8 +291,16 @@ impl Server {
             .config
             .macros
             .iter()
-            .map(|m| tidepool_proto::ipc::MacroStatus { id: m.id, on: m.is_on(&self.config, rec), hotkey_error: self.hotkey_errors.get(&m.id).cloned() })
+            .map(|m| tidepool_proto::ipc::MacroStatus { id: m.id, on: m.is_on(&self.config, rec), hotkey_error: self.hotkey_errors.get(&HotkeyFor::Macro(m.id)).cloned() })
             .collect();
+        st.profiles = self
+            .config
+            .profiles
+            .list
+            .iter()
+            .map(|p| ProfileStatus { id: p.id, hotkey_error: self.hotkey_errors.get(&HotkeyFor::Profile(p.id)).cloned() })
+            .collect();
+        st.auto_profile = self.auto_reason.clone();
         st
     }
 
@@ -400,6 +454,7 @@ impl Server {
                     self.stop_recording();
                     Ok(())
                 }
+                MacroAction::LoadProfile { profile } => self.load_profile(profile, Why::Hand),
             };
             if let Err(e) = r {
                 errors.push(e);
@@ -420,7 +475,14 @@ impl Server {
     fn sync_hotkeys(&mut self) {
         // Switched off (Settings → Features): none registered.
         let on = self.config.features.hotkeys;
-        let with: Vec<(MacroId, Hotkey)> = self.config.macros.iter().filter(|_| on).filter_map(|m| m.hotkey.clone().map(|h| (m.id, h))).collect();
+        let with: Vec<(HotkeyFor, Hotkey)> = self
+            .config
+            .macros
+            .iter()
+            .filter_map(|m| m.hotkey.clone().map(|h| (HotkeyFor::Macro(m.id), h)))
+            .chain(self.config.profiles.list.iter().filter_map(|p| p.hotkey.clone().map(|h| (HotkeyFor::Profile(p.id), h))))
+            .filter(|_| on)
+            .collect();
         let list: Vec<(u32, u32, String)> = with.iter().filter_map(|(_, h)| Some((h.modifiers(), key_code(&h.key)?, h.label()))).collect();
         if self.hotkey_map.iter().copied().eq(with.iter().map(|(id, _)| *id)) && self.hotkey_list == list {
             return;
@@ -541,7 +603,9 @@ impl Server {
             }
             Command::SetAppDevicesPermission { .. } => self.pending_app_device = None,
             Command::SetFeature { feature: Feature::ApiClients, on } => self.other_apps(*on),
-            Command::SetFeature { feature: Feature::Hotkeys, .. } => self.sync_hotkeys(),
+            Command::SetFeature { feature: Feature::Hotkeys, .. } | Command::SetProfileHotkey { .. } => self.sync_hotkeys(),
+            // Look again soon with the new rules.
+            Command::SetProfileAuto { .. } | Command::SetFeature { feature: Feature::AutoProfiles, on: true } => self.last_auto = Instant::now() - Duration::from_secs(10),
             _ => {}
         }
         if command.changes_streams() {
@@ -637,11 +701,14 @@ impl Server {
             }
             TrayAction::Exit => self.shutdown = true,
             TrayAction::Hotkey(i) => {
-                if let Some(&id) = self.hotkey_map.get(i) {
-                    if let Err(message) = self.run_macro(id) {
-                        warn!("hotkey macro: {message}");
-                        self.broadcast(&Event::Error { message });
-                    }
+                let r = match self.hotkey_map.get(i).copied() {
+                    Some(HotkeyFor::Macro(id)) => self.run_macro(id),
+                    Some(HotkeyFor::Profile(id)) => self.load_profile(id, Why::Hand),
+                    None => Ok(()),
+                };
+                if let Err(message) = r {
+                    warn!("hotkey: {message}");
+                    self.broadcast(&Event::Error { message });
                 }
             }
             TrayAction::HotkeysRegistered => {
@@ -687,6 +754,9 @@ impl Server {
                     }
                     if let (true, Some((_, _, _, message))) = (ui, self.pending_app_device.clone()) {
                         let _ = c.tx.try_send(Event::PermissionRequest { kind: PermissionKind::ChangeAppDevices, message });
+                    }
+                    if let (true, Some(ui)) = (ui, self.profile_ui.clone()) {
+                        let _ = c.tx.try_send(Event::ProfileUi { profile: self.config.profiles.active, ui: Some(ui) });
                     }
                 }
             }
@@ -777,6 +847,45 @@ impl Server {
                 let costs = self.feature_costs();
                 self.reply(id, Event::Costs { costs });
             }
+            Request::SaveProfile { name, ui } => {
+                if let Err(message) = self.save_profile(&name, ui) {
+                    self.reply(id, Event::Error { message });
+                }
+            }
+            Request::LoadProfile { profile } => {
+                if let Err(message) = self.load_profile(profile, Why::Hand) {
+                    self.reply(id, Event::Error { message });
+                }
+            }
+            Request::DeleteProfile { profile } => {
+                if let Err(message) = self.delete_profile(profile) {
+                    self.reply(id, Event::Error { message });
+                }
+            }
+            Request::ExportProfile { profile } => match self.export_profile(profile) {
+                Ok((name, data)) => self.reply(id, Event::ProfileExport { profile, name, data }),
+                Err(message) => self.reply(id, Event::Error { message }),
+            },
+            Request::ImportProfile { data } => {
+                if let Err(message) = self.import_profile(&data) {
+                    self.reply(id, Event::Error { message });
+                }
+            }
+            Request::SetProfileUi { ui } => {
+                self.profile_ui = Some(ui);
+                if self.config.profiles.active.is_some() {
+                    self.dirty_since = Some(Instant::now());
+                }
+            }
+            Request::ListBackups => self.reply(id, Event::Backups { backups: self.profiles.list_backups() }),
+            Request::BackUpNow => match self.profiles.back_up(&self.config, "by hand") {
+                Ok(_) => self.reply(id, Event::Backups { backups: self.profiles.list_backups() }),
+                Err(message) => self.reply(id, Event::Error { message }),
+            },
+            Request::RestoreBackup { name } => match self.restore_backup(&name) {
+                Ok(()) => self.reply(id, Event::Backups { backups: self.profiles.list_backups() }),
+                Err(message) => self.reply(id, Event::Error { message }),
+            },
             Request::RestartAudio => {
                 self.full_restart = true;
                 self.rebuild_at = Some(Instant::now());
@@ -868,6 +977,9 @@ impl Server {
         let hotkeys = self.hotkey_list.len();
         let diag = self.diag_busy.saturating_sub(self.diag_reported);
         self.diag_reported = self.diag_busy;
+        let watch = self.auto_busy.saturating_sub(self.auto_reported);
+        self.auto_reported = self.auto_busy;
+        let rules = self.config.profiles.list.iter().filter(|p| !p.auto.is_empty()).count();
         let mut v = vec![
             cost("vst3", Some(Part::Vst3), if !f.vst3 { off() } else if plugins == 0 { "no plugins in use".into() } else { format!("{} running", plural(plugins, "plugin", "plugins")) }),
             cost("network", Some(Part::Network), if !self.config.vban.enabled { off() } else if streams == 0 { "on, no streams".into() } else if in_use == 0 { format!("{} set up, none in use by a channel", plural(streams, "stream", "streams")) } else { format!("{} set up, {in_use} in use", plural(streams, "stream", "streams")) }),
@@ -875,12 +987,219 @@ impl Server {
             cost("hotkeys", None, if !f.hotkeys { off() } else if hotkeys == 0 { "no hotkeys set".into() } else { format!("{} registered; Windows wakes the tray's thread only when one is pressed", plural(hotkeys, "hotkey", "hotkeys")) }),
             cost("api_clients", Some(Part::Api), if !f.api_clients { off() } else if api.is_empty() { "no apps connected".into() } else { format!("{} connected", plural(api.len(), "app", "apps")) }),
             cost("diagnostics", None, if !f.diagnostics { off() } else { "gathered only while the Diagnostics page is open".into() }),
+            cost("auto_profiles", None, if !f.auto_profiles { off() } else if rules == 0 { "no profile switches on its own, so nothing is watched".into() } else { format!("looking at running apps and devices every 2 s for {}", plural(rules, "profile", "profiles")) }),
         ];
-        // Statistics are gathered on the control thread: the time that took.
-        if let Some(d) = v.last_mut() {
-            d.cpu_pct = if secs > 0.0 { (diag.as_secs_f64() / secs * 100.0 / cores) as f32 } else { 0.0 };
+        // Statistics and the watcher run on the control thread: the time
+        // they took.
+        let share = |d: Duration| if secs > 0.0 { (d.as_secs_f64() / secs * 100.0 / cores) as f32 } else { 0.0 };
+        for c in v.iter_mut() {
+            match c.feature.as_str() {
+                "diagnostics" => c.cpu_pct = share(diag),
+                "auto_profiles" => c.cpu_pct = share(watch),
+                _ => {}
+            }
         }
         v
+    }
+
+    /// The active profile's file follows the config (saved with it).
+    fn save_active_profile(&self) {
+        let Some(p) = self.config.profiles.active_info() else { return };
+        if let Err(e) = self.profiles.write(p.id, &ProfileFile::of(&self.config, &p.name, self.profile_ui.clone())) {
+            warn!("saving profile \"{}\" failed: {e}", p.name);
+        }
+    }
+
+    /// One backup a day (at start, and checked hourly while running).
+    fn daily_backup(&mut self) {
+        if self.profiles.newest_backup_age().is_none_or(|age| age >= BACKUP_EVERY) {
+            match self.profiles.back_up(&self.config, "daily") {
+                Ok(name) => info!("backed up the setup and profiles ({name})"),
+                Err(e) => warn!("{e}"),
+            }
+        }
+    }
+
+    /// Replace the config with another setup (a profile, a backup) without
+    /// a click: the mixer fades out, the new one fades in.
+    fn switch_config(&mut self, next: MixerConfig, ui: Option<serde_json::Value>) {
+        let apps_were = self.config.features.api_clients;
+        self.config = next;
+        self.rev += 1;
+        self.engine.fade_next();
+        self.switch_fade = true;
+        self.rebuild_at = Some(Instant::now());
+        if self.config.features.api_clients != apps_were {
+            self.other_apps(self.config.features.api_clients);
+        }
+        self.sync_hotkeys();
+        self.dirty_since = Some(Instant::now());
+        self.profile_ui = ui.clone();
+        let ev = self.state_event();
+        self.broadcast(&ev);
+        self.broadcast(&Event::ProfileUi { profile: self.config.profiles.active, ui });
+        self.update_tray();
+    }
+
+    /// Switch to a profile: the active one is saved first.
+    fn load_profile(&mut self, id: ProfileId, why: Why) -> Result<(), String> {
+        let name = self.config.profiles.get(id).map(|p| p.name.clone()).ok_or_else(|| format!("no profile {id}"))?;
+        if why == Why::Hand {
+            self.auto.by_hand();
+        }
+        if self.config.profiles.active == Some(id) {
+            if why == Why::Hand && self.auto_reason.take().is_some() {
+                let ev = Event::Status { status: self.status() };
+                self.broadcast(&ev);
+            }
+            return Ok(());
+        }
+        if self.recording_active() {
+            return Err("stop the recording first, then switch profiles".into());
+        }
+        let file = self.profiles.read(id).map_err(|e| format!("profile \"{name}\": {e}"))?;
+        self.save_active_profile();
+        let mut next = self.config.with_setup(&file.setup);
+        next.profiles.active = Some(id);
+        self.auto_reason = match &why {
+            Why::Auto(r) => Some(r.clone()),
+            _ => None,
+        };
+        info!("switched to profile \"{name}\"{}", match &why {
+            Why::Hand => String::new(),
+            Why::Auto(r) => format!(" ({r})"),
+            Why::Back => " (back after an automatic switch)".into(),
+        });
+        self.switch_config(next, file.ui);
+        Ok(())
+    }
+
+    /// The setup now, as a new profile (the active one from now on).
+    fn save_profile(&mut self, name: &str, ui: Option<serde_json::Value>) -> Result<(), String> {
+        self.save_active_profile();
+        let mut profiles = self.config.profiles.clone();
+        let id = profiles.add(name)?;
+        let name = profiles.get(id).map(|p| p.name.clone()).unwrap_or_default();
+        let ui = ui.or_else(|| self.profile_ui.clone());
+        self.profiles.write(id, &ProfileFile::of(&self.config, &name, ui.clone()))?;
+        profiles.active = Some(id);
+        self.config.profiles = profiles;
+        self.profile_ui = ui;
+        self.auto.by_hand();
+        self.auto_reason = None;
+        self.rev += 1;
+        self.dirty_since = Some(Instant::now());
+        info!("saved profile \"{name}\"");
+        let ev = self.state_event();
+        self.broadcast(&ev);
+        Ok(())
+    }
+
+    /// Delete a profile and its file, after a backup. The setup in use
+    /// stays as it is; if it was the active profile, none is active.
+    fn delete_profile(&mut self, id: ProfileId) -> Result<(), String> {
+        let name = self.config.profiles.get(id).map(|p| p.name.clone()).ok_or_else(|| format!("no profile {id}"))?;
+        self.save_active_profile();
+        self.profiles.back_up(&self.config, &format!("before deleting \"{name}\"")).map_err(|e| format!("{e}, so nothing was deleted"))?;
+        self.config.profiles.list.retain(|p| p.id != id);
+        if self.config.profiles.active == Some(id) {
+            self.config.profiles.active = None;
+            self.auto_reason = None;
+        }
+        self.profiles.delete(id);
+        self.rev += 1;
+        self.dirty_since = Some(Instant::now());
+        self.sync_hotkeys();
+        info!("deleted profile \"{name}\"");
+        let ev = self.state_event();
+        self.broadcast(&ev);
+        Ok(())
+    }
+
+    /// A profile as an exported file's text (the active one as it is now).
+    fn export_profile(&self, id: ProfileId) -> Result<(String, String), String> {
+        let name = self.config.profiles.get(id).map(|p| p.name.clone()).ok_or_else(|| format!("no profile {id}"))?;
+        let mut file = if self.config.profiles.active == Some(id) {
+            ProfileFile::of(&self.config, &name, self.profile_ui.clone())
+        } else {
+            self.profiles.read(id)?
+        };
+        file.name = name.clone();
+        let data = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+        Ok((name, data))
+    }
+
+    /// Add a profile from an exported file (not switched to).
+    fn import_profile(&mut self, data: &str) -> Result<(), String> {
+        let file = ProfileFile::parse(data)?;
+        let setup = self.config.fit_import(&file)?;
+        let merged = self.config.with_setup(&setup);
+        let mut profiles = self.config.profiles.clone();
+        let name = profiles.free_name(&file.name);
+        let id = profiles.add(&name)?;
+        self.profiles.write(id, &ProfileFile::of(&merged, &name, file.ui))?;
+        self.config.profiles = profiles;
+        // Its ids are taken from now on.
+        self.config.next_id = self.config.next_id.max(merged.next_id);
+        self.rev += 1;
+        self.dirty_since = Some(Instant::now());
+        info!("imported profile \"{name}\"");
+        let ev = self.state_event();
+        self.broadcast(&ev);
+        Ok(())
+    }
+
+    /// Put a backup's profiles and setup back, after backing up now.
+    fn restore_backup(&mut self, name: &str) -> Result<(), String> {
+        if self.recording_active() {
+            return Err("stop the recording first, then restore".into());
+        }
+        let b = self.profiles.read_backup(name)?;
+        self.save_active_profile();
+        self.profiles.back_up(&self.config, "before restoring a backup").map_err(|e| format!("{e}, so nothing was restored"))?;
+        for p in &self.config.profiles.list {
+            if !b.config.profiles.list.iter().any(|q| q.id == p.id) {
+                self.profiles.delete(p.id);
+            }
+        }
+        for (id, f) in &b.profiles {
+            self.profiles.write(*id, f)?;
+        }
+        let mut next = self.config.with_setup(&b.config);
+        next.profiles = b.config.profiles.clone();
+        next.presets = b.config.presets.clone();
+        next.sanitize();
+        let ui = next.profiles.active.and_then(|a| b.profiles.get(&a)).and_then(|f| f.ui.clone());
+        self.auto.by_hand();
+        self.auto_reason = None;
+        info!("restored the backup {name}");
+        self.switch_config(next, ui);
+        Ok(())
+    }
+
+    /// Automatic switching: which profile the rules pick now (running apps,
+    /// devices present), and a switch when that changes. Not while
+    /// recording: it waits until the recording ends.
+    fn check_auto(&mut self) {
+        if !self.config.features.auto_profiles || !self.config.profiles.any_auto() {
+            self.auto.reset();
+            return;
+        }
+        if self.recording_active() {
+            return;
+        }
+        let t = Instant::now();
+        let running = crate::profiles::running_apps();
+        let devices: Vec<String> = self.devices.iter().filter(|d| d.cable.is_none()).map(|d| d.name.clone()).collect();
+        let wanted = self.config.profiles.wanted(&running, &devices);
+        let reason = wanted.and_then(|w| self.config.profiles.get(w)).and_then(|p| p.auto.reason(&running, &devices));
+        self.auto_busy += t.elapsed();
+        let Some(to) = self.auto.step(wanted, self.config.profiles.active) else { return };
+        let why = if Some(to) == wanted { Why::Auto(reason.unwrap_or_default()) } else { Why::Back };
+        if let Err(message) = self.load_profile(to, why) {
+            warn!("automatic profile switch: {message}");
+            self.broadcast(&Event::Error { message });
+        }
     }
 
     fn session_result(&mut self, id: ClientId, r: windows::core::Result<bool>) {
@@ -939,6 +1258,7 @@ impl Server {
             self.rebuild_at = Some(Instant::now() + Duration::from_millis(300));
         }
         self.check_defaults(false);
+        self.last_auto = Instant::now() - Duration::from_secs(10);
         let ev = Event::Devices { devices: self.devices.clone() };
         self.broadcast(&ev);
         self.retry_budget = 3;
@@ -980,6 +1300,9 @@ impl Server {
         if self.plugins.has_plugins() {
             wake = wake.min(now + Duration::from_millis(100));
         }
+        if self.config.features.auto_profiles && self.config.profiles.any_auto() {
+            wake = wake.min(self.last_auto + Duration::from_secs(2));
+        }
         wake
     }
 
@@ -998,10 +1321,21 @@ impl Server {
                 info!("updated audio streams (unchanged ones kept running)");
             } else {
                 info!("restarting all audio streams");
+                if self.switch_fade {
+                    // A profile switch that needs new streams: fade out,
+                    // then the new engine fades in.
+                    self.engine.fade_out();
+                    std::thread::sleep(Duration::from_millis(30));
+                }
                 self.engine.stop();
-                self.engine = self.start_engine();
+                self.engine = if self.switch_fade {
+                    Engine::start_faded(&self.config, self.ev_tx.clone(), &self.cables.ports(), &self.default_override())
+                } else {
+                    self.start_engine()
+                };
                 self.recording_after_restart();
             }
+            self.switch_fade = false;
             // Give devices a moment to open before reporting status.
             std::thread::sleep(Duration::from_millis(50));
             // Plugins follow a new sample rate or period.
@@ -1041,6 +1375,15 @@ impl Server {
             if let Err(e) = self.store.save(&self.config) {
                 warn!("saving config failed: {e}");
             }
+            self.save_active_profile();
+        }
+        if now >= self.last_auto + Duration::from_secs(2) {
+            self.last_auto = now;
+            self.check_auto();
+        }
+        if now >= self.last_backup_check + Duration::from_secs(3600) {
+            self.last_backup_check = now;
+            self.daily_backup();
         }
         // Meters: take once, merge into every subscriber's pending frame,
         // send to those that are due.
@@ -1142,6 +1485,7 @@ impl Server {
         if let Err(e) = self.store.save(&self.config) {
             warn!("saving config failed: {e}");
         }
+        self.save_active_profile();
         drop(self.tray.take());
     }
 }

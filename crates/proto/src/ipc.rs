@@ -26,6 +26,8 @@ pub fn pipe_name() -> String {
     format!(r"\\.\pipe\tidepool-engine-{user}")
 }
 
+use crate::profiles::ProfileId;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
@@ -63,6 +65,32 @@ pub enum Request {
     /// What each optional part (Settings → Features) costs now: CPU since
     /// the previous `get_costs`, its threads, processes and memory.
     GetCosts,
+    /// Profiles (Settings → Profiles). Save the setup as it is now as a new
+    /// profile, which becomes the active one. `ui`: the window's layout to
+    /// keep with it.
+    SaveProfile {
+        name: String,
+        #[serde(default)]
+        ui: Option<serde_json::Value>,
+    },
+    /// Switch to a profile: the active one is saved first, then the other's
+    /// setup replaces it while the output fades out and in (15 ms each).
+    /// Refused while recording.
+    LoadProfile { profile: ProfileId },
+    /// Delete a profile and its file (a backup is made first).
+    DeleteProfile { profile: ProfileId },
+    /// A profile as a file's text, to save somewhere (`profile_export`).
+    ExportProfile { profile: ProfileId },
+    /// Add a profile from an exported file's text. It isn't switched to.
+    ImportProfile { data: String },
+    /// The window's layout changed: it's kept with the active profile.
+    SetProfileUi { ui: serde_json::Value },
+    /// Backups of every profile and the config (`backups`).
+    ListBackups,
+    BackUpNow,
+    /// Put a backup's profiles and setup back (a backup of now is made
+    /// first). Cables and permissions stay as they are now.
+    RestoreBackup { name: String },
     /// Close and reopen every audio stream without changing settings.
     RestartAudio,
     /// Stop the engine process (UI "Exit" / tray "Exit").
@@ -90,6 +118,13 @@ pub enum Event {
     Plugins { plugins: Vec<PluginStatus> },
     /// Reply to `get_costs`.
     Costs { costs: Vec<crate::features::FeatureCost> },
+    /// The active profile's window layout: after a switch, and to a window
+    /// that says hello. `ui` is None when it has none saved.
+    ProfileUi { profile: Option<ProfileId>, ui: Option<serde_json::Value> },
+    /// Reply to `export_profile`: the file's text.
+    ProfileExport { profile: ProfileId, name: String, data: String },
+    /// Reply to `list_backups`, `back_up_now` and `restore_backup`, newest first.
+    Backups { backups: Vec<BackupInfo> },
     Error { message: String },
     /// Ask a connected window to show itself (tray "Open mixer").
     Activate,
@@ -196,6 +231,34 @@ pub struct EngineStatus {
     /// Plugin effects: running, starting, stopped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<PluginStatus>,
+    /// Profiles' hotkeys that couldn't be registered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<ProfileStatus>,
+    /// Why the active profile was switched to on its own ("obs64.exe is
+    /// running"); None after a switch by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_profile: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct ProfileStatus {
+    pub id: ProfileId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey_error: Option<String>,
+}
+
+/// A backup (`list_backups`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct BackupInfo {
+    /// Its file name, for `restore_backup`.
+    pub name: String,
+    /// When, local time: "2026-12-04 15:30".
+    pub made: String,
+    /// "daily", "before deleting \"Gaming\"", "by hand"...
+    pub why: String,
+    /// How many profiles it holds.
+    pub profiles: u32,
+    pub bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]

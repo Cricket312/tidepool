@@ -4255,6 +4255,7 @@ dependencies = [
 name = "tidepool-engined"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "tidepool-engine",
  "tidepool-plugipc",

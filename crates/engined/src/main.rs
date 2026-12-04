@@ -34,6 +34,7 @@ mod log;
 mod measure;
 mod plugins;
 mod procstats;
+mod profiles;
 mod server;
 mod tray;
 mod usbipctl;

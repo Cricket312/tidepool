@@ -29,10 +29,11 @@ pub fn open(title: &'static str, done: impl FnOnce(Option<PathBuf>) + Send + 'st
 }
 
 /// Ask where to save, suggesting `name`, then call `done` on the UI thread.
-pub fn save(title: &'static str, name: &'static str, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+pub fn save(title: &'static str, name: impl Into<String>, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     let owner = owner();
+    let name: String = name.into();
     std::thread::spawn(move || {
-        let path = imp::dialog(owner, title, Some(name));
+        let path = imp::dialog(owner, title, Some(&name));
         let _ = slint::invoke_from_event_loop(move || done(path));
     });
 }

@@ -360,7 +360,7 @@ impl App {
         }
         self.save_geometry();
         self.prefs.view.mode = mode;
-        self.prefs.save(self.data_dir.as_deref());
+        self.save_prefs();
         self.apply_layout();
         self.restore_geometry();
         self.set_meter_rate();
@@ -368,7 +368,7 @@ impl App {
 
     fn change_view(&mut self, f: impl FnOnce(&mut View)) {
         f(&mut self.prefs.view);
-        self.prefs.save(self.data_dir.as_deref());
+        self.save_prefs();
         self.apply_layout();
     }
 }
@@ -426,7 +426,7 @@ pub fn connect(ui: &crate::AppWindow) {
     ui.window().on_close_requested(|| {
         with_app(|a| {
             a.save_geometry();
-            a.prefs.save(a.data_dir.as_deref());
+            a.save_prefs();
         });
         slint::CloseRequestResponse::HideWindow
     });

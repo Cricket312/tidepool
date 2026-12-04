@@ -38,6 +38,9 @@ pub enum MacroAction {
     Command { command: Command },
     StartRecording,
     StopRecording,
+    /// Switch to a profile (Settings → Profiles). The actions after it
+    /// apply to that profile's setup.
+    LoadProfile { profile: crate::profiles::ProfileId },
 }
 
 /// A global key combination ("Ctrl+Alt+M").
@@ -151,6 +154,9 @@ impl MacroAction {
                 }
                 Command::SetDefaultsPermission { .. } | Command::SetAppDevicesPermission { .. } => Err("a macro can't give or take permissions".into()),
                 Command::ImportPresets { .. } => Err("a macro can't import presets".into()),
+                Command::SetProfileName { .. } | Command::SetProfileAuto { .. } | Command::SetProfileHotkey { .. } => {
+                    Err("a macro can't change profiles (it can switch to one)".into())
+                }
                 _ => Ok(()),
             },
             _ => Ok(()),
@@ -162,6 +168,7 @@ impl MacroAction {
         match self {
             MacroAction::StartRecording => recording,
             MacroAction::StopRecording => !recording,
+            MacroAction::LoadProfile { profile } => config.profiles.active == Some(*profile),
             MacroAction::Command { command } => {
                 let before = config.clone();
                 config.apply(command).is_ok() && *config == before

@@ -19,6 +19,7 @@ mod channels_ui;
 mod macros_ui;
 mod plugins_ui;
 mod presets_ui;
+mod profiles_ui;
 mod record_ui;
 mod routing;
 mod view;
@@ -97,6 +98,8 @@ struct App {
     look: look::LookState,
     /// Settings → Features: what each part costs, as last measured.
     costs: Vec<tidepool_proto::features::FeatureCost>,
+    /// Settings → Profiles.
+    pu: profiles_ui::ProfileUi,
     /// Commands made in a demo window, applied to its own mix only.
     demo_cmds: RefCell<Vec<Command>>,
     data_dir: Option<String>,
@@ -184,6 +187,7 @@ impl App {
     fn config_changed(&mut self) {
         self.refresh_layout_lists();
         self.refresh_features();
+        self.refresh_profiles();
         self.refresh_presets();
         self.refresh_asio();
         self.refresh_vban();
@@ -784,6 +788,7 @@ impl App {
                 self.status = status;
                 self.refresh_asio();
                 self.refresh_macros();
+                self.refresh_profiles();
                 if self.demo {
                     self.status.plugins = plugins_ui::demo_statuses(self.config.as_ref());
                 }
@@ -842,6 +847,9 @@ impl App {
                 self.costs = costs;
                 self.refresh_features();
             }
+            Event::ProfileUi { ui, .. } => self.on_profile_ui(ui),
+            Event::ProfileExport { name, data, .. } => self.on_profile_export(name, data),
+            Event::Backups { backups } => self.on_backups(backups),
             // The window has the factory presets built in.
             Event::FactoryPresets { .. } => {}
             Event::Error { message } => {
@@ -867,6 +875,10 @@ impl App {
             }
             Event::Hello { protocol, version, .. } => {
                 self.send(Request::ListPlugins);
+                // Opened on Settings (`--page 5`, or the engine restarted): its backups.
+                if self.page == PAGE_SETTINGS {
+                    self.send(Request::ListBackups);
+                }
                 if protocol != tidepool_proto::ipc::PROTOCOL_VERSION {
                     if let Some(ui) = self.ui() {
                         let store = ui.global::<Store>();
@@ -1126,6 +1138,7 @@ fn main() -> Result<(), slint::PlatformError> {
             pb: Default::default(),
             look: look::LookState::new(&prefs.look),
             costs: Vec::new(),
+            pu: Default::default(),
             demo_cmds: RefCell::new(Vec::new()),
             prefs,
             data_dir,
@@ -1139,6 +1152,7 @@ fn main() -> Result<(), slint::PlatformError> {
     look::connect(&ui);
     layout::connect(&ui);
     features_ui::connect(&ui);
+    profiles_ui::connect(&ui);
 
     // Developer flags for scripted screenshots and testing (not user-facing):
     // --dev-page N, --dev-select strip:ID|bus:ID, --dev-tab N, --dev-menu ID,
@@ -1683,7 +1697,7 @@ fn main() -> Result<(), slint::PlatformError> {
     store.on_meter_rate_selected(|i| {
         with_app(|a| {
             a.prefs.meter_hz = METER_RATES.get(i.max(0) as usize).copied().unwrap_or(30);
-            a.prefs.save(a.data_dir.as_deref());
+            a.save_prefs();
             if let Some(ui) = a.ui() {
                 ui.global::<Store>().set_meter_rate_current(i);
             }
@@ -1719,7 +1733,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 PAGE_ROUTING => a.refresh_routing(),
                 PAGE_APPS => a.send(Request::ListSessions),
                 PAGE_DIAGNOSTICS => a.send(Request::GetStats),
-                PAGE_SETTINGS => a.send(Request::GetCosts),
+                PAGE_SETTINGS => {
+                    a.send(Request::GetCosts);
+                    a.send(Request::ListBackups);
+                }
                 _ => {}
             }
         });

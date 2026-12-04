@@ -159,6 +159,9 @@ pub struct Mixer {
     allocs: Option<Consumer<RtAlloc>>,
     trash: Option<Producer<Trash>>,
     main_bus: Option<usize>,
+    /// The whole output's level: 1, or ramping to or from silence around a
+    /// profile switch.
+    fade: GainSmoother,
 }
 
 /// Balance law for stereo sources: centre is unity on both sides; turning
@@ -438,7 +441,19 @@ impl Mixer {
             allocs: None,
             trash: None,
             main_bus,
+            fade: GainSmoother::new(1.0, sample_rate, RAMP_MS),
         }
+    }
+
+    /// Silent now, after a fade to 0: the moment to swap mixers.
+    pub(crate) fn faded_out(&self) -> bool {
+        self.fade.is_settled() && self.fade.current() == 0.0
+    }
+
+    /// Start silent and fade in (a mixer taking over after a fade out).
+    pub(crate) fn fade_in(&mut self) {
+        self.fade.reset(0.0);
+        self.fade.set_target(1.0);
     }
 
     /// Connect the queues for buffers allocated on the control side
@@ -661,6 +676,7 @@ impl Mixer {
                     d.set_delay(frames as usize);
                 }
             }
+            RtMsg::Fade { to } => self.fade.set_target(to.clamp(0.0, 1.0)),
         }
     }
 
@@ -683,7 +699,9 @@ impl Mixer {
             r.begin_block();
         }
         let n = frames * 2;
-        let Mixer { strips, buses, scratch, post, tmp, tmp2, mixdown, meters, order, order_len, strip_order, strip_order_len, keys, rec, .. } = self;
+        let Mixer { strips, buses, scratch, post, tmp, tmp2, mixdown, meters, order, order_len, strip_order, strip_order_len, keys, rec, fade, .. } = self;
+        // Every bus takes the same fade curve this block.
+        let fade_now = (!(fade.is_settled() && fade.current() == 1.0)).then(|| fade.clone());
         // `tmp` stays whole: a surround bus's submix copy needs all its channels.
         let (scratch, post, tmp2, mixdown) = (&mut scratch[..n], &mut post[..n], &mut tmp2[..n], &mut mixdown[..n]);
         for b in buses.iter_mut() {
@@ -899,6 +917,9 @@ impl Mixer {
                     f[1] = m;
                 }
             }
+            if let Some(f) = &fade_now {
+                f.clone().apply_interleaved(buf, ch);
+            }
             for x in buf.iter_mut() {
                 // Last line of defence: never hand a device NaN/inf or >0 dBFS.
                 *x = if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 };
@@ -953,6 +974,11 @@ impl Mixer {
         }
         if let Some(r) = rec.as_mut() {
             r.end_block(frames);
+        }
+        if fade_now.is_some() {
+            for _ in 0..frames {
+                fade.next();
+            }
         }
 
         match self.main_bus {

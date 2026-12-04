@@ -22,11 +22,14 @@ pub struct Features {
     pub api_clients: bool,
     /// Engine statistics for the Diagnostics page. Off: none are gathered.
     pub diagnostics: bool,
+    /// Profiles switching on their own when an app runs or a device is
+    /// plugged in. Off: nothing is watched. Every profile shares it.
+    pub auto_profiles: bool,
 }
 
 impl Default for Features {
     fn default() -> Self {
-        Self { vst3: true, recording: true, hotkeys: true, api_clients: true, diagnostics: true }
+        Self { vst3: true, recording: true, hotkeys: true, api_clients: true, diagnostics: true, auto_profiles: true }
     }
 }
 
@@ -39,10 +42,11 @@ pub enum Feature {
     Hotkeys,
     ApiClients,
     Diagnostics,
+    AutoProfiles,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 5] = [Feature::Vst3, Feature::Recording, Feature::Hotkeys, Feature::ApiClients, Feature::Diagnostics];
+    pub const ALL: [Feature; 6] = [Feature::Vst3, Feature::Recording, Feature::Hotkeys, Feature::ApiClients, Feature::Diagnostics, Feature::AutoProfiles];
 }
 
 impl Features {
@@ -53,6 +57,7 @@ impl Features {
             Feature::Hotkeys => self.hotkeys,
             Feature::ApiClients => self.api_clients,
             Feature::Diagnostics => self.diagnostics,
+            Feature::AutoProfiles => self.auto_profiles,
         }
     }
 
@@ -63,6 +68,7 @@ impl Features {
             Feature::Hotkeys => self.hotkeys = on,
             Feature::ApiClients => self.api_clients = on,
             Feature::Diagnostics => self.diagnostics = on,
+            Feature::AutoProfiles => self.auto_profiles = on,
         }
     }
 }
@@ -71,7 +77,8 @@ impl Features {
 /// threads and processes that belong to it (`get_costs`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct FeatureCost {
-    /// "vst3", "network", "recording", "hotkeys", "api_clients", "diagnostics".
+    /// "vst3", "network", "recording", "hotkeys", "api_clients", "diagnostics",
+    /// "auto_profiles".
     pub feature: String,
     /// Share of the whole CPU (all cores, as Task Manager shows it) since the
     /// previous `get_costs`, percent.

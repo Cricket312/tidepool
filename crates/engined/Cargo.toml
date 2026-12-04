@@ -14,6 +14,7 @@ path = "src/main.rs"
 tidepool-engine = { path = "../engine" }
 tidepool-proto = { path = "../proto" }
 tidepool-usbip = { path = "../usbip" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tidepool-plugipc = { path = "../plugipc" }
 

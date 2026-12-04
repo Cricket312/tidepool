@@ -708,14 +708,14 @@ impl App {
         self.prefs.patchbay.insert(key, (snap(x), snap(y)));
         self.refresh_patchbay();
         if done {
-            self.prefs.save(self.data_dir.as_deref());
+            self.save_prefs();
         }
     }
 
     /// Back to the automatic layout.
     pub(crate) fn pb_reset(&mut self) {
         self.prefs.patchbay.clear();
-        self.prefs.save(self.data_dir.as_deref());
+        self.save_prefs();
         self.refresh_patchbay();
     }
 

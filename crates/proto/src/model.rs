@@ -5,6 +5,7 @@ use tidepool_dsp::{eq::default_bands, CompressorParams, EqBand, NoiseGateParams,
 
 use crate::macros::{MacroButton, MacroId, MAX_MACROS};
 use crate::features::{Feature, Features};
+use crate::profiles::{AutoSwitch, ProfileId, Profiles};
 use crate::surround::{BusLayout, SurroundPosition};
 use crate::vban::{check_address, check_name, VbanFormat, VbanIncoming, VbanOutgoing, VbanSettings, DEFAULT_PORT, MAX_STREAMS};
 use crate::effects::{Effect, EffectId, EffectKind, EffectType, PluginParams, PluginState, MAX_EFFECTS};
@@ -752,6 +753,9 @@ pub struct MixerConfig {
     pub vban: VbanSettings,
     /// Optional parts that can be switched off (Settings → Features).
     pub features: Features,
+    /// Saved setups and which one is active (Settings → Profiles). Every
+    /// profile shares this list.
+    pub profiles: Profiles,
     /// Next id handed out to a new strip, bus or cable. Shared counter so
     /// ids are unique across all kinds.
     pub next_id: u32,
@@ -853,6 +857,13 @@ pub enum Command {
     /// Switch an optional part on or off (Settings → Features). What's off
     /// doesn't start; see `features::Features`.
     SetFeature { feature: Feature, on: bool },
+    /// Profiles (Settings → Profiles): rename one, when it switches on its
+    /// own, and its hotkey. Saving, switching, deleting, importing and
+    /// exporting are requests (`save_profile`, `load_profile`...): they
+    /// involve files.
+    SetProfileName { profile: ProfileId, name: String },
+    SetProfileAuto { profile: ProfileId, auto: AutoSwitch },
+    SetProfileHotkey { profile: ProfileId, hotkey: Option<crate::macros::Hotkey> },
     AddVbanIncoming { name: String, from: String, port: Option<u16> },
     AddVbanOutgoing { name: String, to: String, port: Option<u16>, format: Option<VbanFormat> },
     /// Either kind; strips and buses using it fall back to none.
@@ -1010,6 +1021,7 @@ impl MixerConfig {
             macros: Vec::new(),
             vban: VbanSettings::default(),
             features: Features::default(),
+            profiles: Profiles::default(),
             next_id: 1,
         };
         c.apply(&Command::AddBus { name: Some("A1 Main".into()), output: Some(BusOutput::device(None)) }).ok();
@@ -1114,6 +1126,20 @@ impl MixerConfig {
 
     /// Repair a config loaded from disk: unique ids, valid ranges, routes only
     /// to buses that exist.
+    fn profile_mut(&mut self, id: ProfileId) -> Result<&mut crate::profiles::ProfileInfo, String> {
+        self.profiles.list.iter_mut().find(|p| p.id == id).ok_or_else(|| format!("no profile {id}"))
+    }
+
+    /// Who has this hotkey already: "\"Mute mic\"" (a macro button) or
+    /// "the profile \"Gaming\"", leaving out one button or profile.
+    pub fn hotkey_owner(&self, h: &crate::macros::Hotkey, except_macro: Option<MacroId>, except_profile: Option<ProfileId>) -> Option<String> {
+        let same = |o: &Option<crate::macros::Hotkey>| o.as_ref().is_some_and(|o| o.key.eq_ignore_ascii_case(&h.key) && o.modifiers() == h.modifiers());
+        if let Some(m) = self.macros.iter().find(|m| Some(m.id) != except_macro && same(&m.hotkey)) {
+            return Some(format!("\"{}\"", m.name));
+        }
+        self.profiles.list.iter().find(|p| Some(p.id) != except_profile && same(&p.hotkey)).map(|p| format!("the profile \"{}\"", p.name))
+    }
+
     pub fn sanitize(&mut self) {
         self.version = CONFIG_VERSION;
         let max_id = self
@@ -1177,6 +1203,7 @@ impl MixerConfig {
             }
         }
         self.fit_cable_channels();
+        self.profiles.sanitize();
         self.sanitize_effects();
         self.sanitize_presets();
         let targets: Vec<Target> = self.strips.iter().map(|s| Target::Strip(s.id)).chain(self.buses.iter().map(|b| Target::Bus(b.id))).collect();
@@ -1681,8 +1708,8 @@ impl MixerConfig {
                 button.check()?;
                 let at = self.macros.iter().position(|m| m.id == button.id).ok_or_else(|| format!("no macro button {}", button.id))?;
                 if let Some(h) = &button.hotkey {
-                    if let Some(other) = self.macros.iter().find(|m| m.id != button.id && m.hotkey.as_ref().is_some_and(|o| o.key.eq_ignore_ascii_case(&h.key) && o.modifiers() == h.modifiers())) {
-                        return Err(format!("{} is already the hotkey of \"{}\"", h.label(), other.name));
+                    if let Some(who) = self.hotkey_owner(h, Some(button.id), None) {
+                        return Err(format!("{} is already the hotkey of {who}", h.label()));
                     }
                 }
                 self.macros[at] = MacroButton { name: button.name.trim().to_string(), ..button };
@@ -1696,6 +1723,23 @@ impl MixerConfig {
             }
             SetVbanEnabled { on } => self.vban.enabled = on,
             SetFeature { feature, on } => self.features.set(feature, on),
+            SetProfileName { profile, name } => {
+                let name = self.profiles.check_name(&name, Some(profile))?;
+                self.profile_mut(profile)?.name = name;
+            }
+            SetProfileAuto { profile, auto } => {
+                let auto = auto.clean()?;
+                self.profile_mut(profile)?.auto = auto;
+            }
+            SetProfileHotkey { profile, hotkey } => {
+                if let Some(h) = &hotkey {
+                    h.check()?;
+                    if let Some(who) = self.hotkey_owner(h, None, Some(profile)) {
+                        return Err(format!("{} is already the hotkey of {who}", h.label()));
+                    }
+                }
+                self.profile_mut(profile)?.hotkey = hotkey;
+            }
             AddVbanIncoming { name, from, port } => {
                 if self.vban.incoming.len() >= MAX_STREAMS {
                     return Err(format!("at most {MAX_STREAMS} incoming streams"));

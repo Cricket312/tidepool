@@ -183,18 +183,34 @@ pub struct MixerSwap {
     mixer: Mixer,
     strip_moves: Vec<(usize, usize)>,
     bus_moves: Vec<(usize, usize)>,
+    /// Wait until the running mixer has faded to silence, then fade the
+    /// new one in (a profile switch: nothing jumps).
+    fade: bool,
 }
 
 /// The clock thread's ends of the swap queues.
 struct SwapPort {
     rx: Consumer<Box<MixerSwap>>,
     back: Producer<Box<MixerSwap>>,
+    /// Blocks a fading swap has waited (it goes ahead after a while even
+    /// if the fade never finished, so swaps can't get stuck).
+    waited: u32,
 }
 
 impl SwapPort {
     /// At a block boundary: take over a new mixer if one is waiting.
     fn poll(&mut self, mixer: &mut Mixer) {
+        if let Ok(next) = self.rx.peek() {
+            if next.fade && !mixer.faded_out() && self.waited < 40 {
+                self.waited += 1;
+                return;
+            }
+        }
         if let Ok(mut swap) = self.rx.pop() {
+            self.waited = 0;
+            if swap.fade {
+                swap.mixer.fade_in();
+            }
             for &(old, new) in &swap.strip_moves {
                 let input = mixer.take_input(old);
                 swap.mixer.put_input(new, input);
@@ -257,6 +273,8 @@ pub struct Engine {
     asio: Arc<Mutex<Option<AsioStatus>>>,
     /// VBAN network threads, and each VBAN stream's counters by status slot.
     vban_threads: Vec<vban::NetThread>,
+    /// The next `update` fades out, swaps, and fades in (a profile switch).
+    fade_next: bool,
     net: HashMap<u64, NetInfo>,
 }
 
@@ -324,6 +342,16 @@ impl Engine {
     /// to open are reported in the status (and via `events`); the rest run.
     /// `ports` are the virtual cables' engine sides, by cable id.
     pub fn start(config: &MixerConfig, events: Sender<EngineEvent>, ports: &HashMap<u32, Arc<CablePort>>, defaults: &DefaultOverride) -> Engine {
+        Self::start_with(config, events, ports, defaults, false)
+    }
+
+    /// As [`Engine::start`], the output fading in from silence (15 ms): a
+    /// profile switch that needed new streams.
+    pub fn start_faded(config: &MixerConfig, events: Sender<EngineEvent>, ports: &HashMap<u32, Arc<CablePort>>, defaults: &DefaultOverride) -> Engine {
+        Self::start_with(config, events, ports, defaults, true)
+    }
+
+    fn start_with(config: &MixerConfig, events: Sender<EngineEvent>, ports: &HashMap<u32, Arc<CablePort>>, defaults: &DefaultOverride, fade_in: bool) -> Engine {
         let sr = config.engine.sample_rate;
         let defaults = &Self::resolve_defaults(defaults);
         let base = Shared {
@@ -374,10 +402,14 @@ impl Engine {
             asio: Arc::new(Mutex::new(asio_status_at_start(config))),
             vban_threads: Vec::new(),
             net: HashMap::new(),
+            fade_next: false,
         };
         let built = e.build(config, ports, defaults);
-        let mixer = e.make_mixer(config, built.inputs, built.sinks);
-        let (sh, st, port) = (e.base.clone(), e.stats.clone(), SwapPort { rx: swap_rx, back: swap_back });
+        let mut mixer = e.make_mixer(config, built.inputs, built.sinks);
+        if fade_in {
+            mixer.fade_in();
+        }
+        let (sh, st, port) = (e.base.clone(), e.stats.clone(), SwapPort { rx: swap_rx, back: swap_back, waited: 0 });
         let main = match (&config.engine.asio, built.main) {
             (Some(settings), _) => {
                 let slot = e.base.new_slot(StreamStatus { name: format!("ASIO: {}", settings.driver), clock_master: true, ..Default::default() });
@@ -388,6 +420,18 @@ impl Engine {
         };
         e.clock = Some(spawn("tp-clock", move || clock_thread(sh, st, mixer, main, port)));
         e
+    }
+
+    /// Make the next `update` click-free whatever changes: the output fades
+    /// to silence (15 ms), the new mixer takes over, and it fades in.
+    pub fn fade_next(&mut self) {
+        self.fade_next = true;
+    }
+
+    /// Fade the output to silence now (15 ms), before stopping this engine
+    /// for one started with [`Engine::start_faded`].
+    pub fn fade_out(&mut self) {
+        let _ = self.msgs.push(RtMsg::Fade { to: 0.0 });
     }
 
     /// Bring the running engine in line with `config` without reopening
@@ -412,9 +456,15 @@ impl Engine {
                 return false;
             }
         }
+        // A profile switch: the running mixer fades out first (its queue,
+        // before the new mixer gets one).
+        let fade = std::mem::take(&mut self.fade_next);
+        if fade {
+            let _ = self.msgs.push(RtMsg::Fade { to: 0.0 });
+        }
         let built = self.build(config, ports, defaults);
         let mixer = self.make_mixer(config, built.inputs, built.sinks);
-        let swap = Box::new(MixerSwap { mixer, strip_moves: built.strip_moves, bus_moves: built.bus_moves });
+        let swap = Box::new(MixerSwap { mixer, strip_moves: built.strip_moves, bus_moves: built.bus_moves, fade });
         if self.swaps.push(swap).is_err() {
             // The clock thread isn't taking swaps (stalled): start over.
             return false;
@@ -1931,12 +1981,58 @@ mod swap_tests {
         );
         let (mut swaps, swap_rx) = RingBuffer::new(4);
         let (swap_back, mut swapped) = RingBuffer::new(4);
-        let mut port = SwapPort { rx: swap_rx, back: swap_back };
-        swaps.push(Box::new(MixerSwap { mixer: new_mixer, strip_moves: vec![(0, 1)], bus_moves: vec![] })).ok().unwrap();
+        let mut port = SwapPort { rx: swap_rx, back: swap_back, waited: 0 };
+        swaps.push(Box::new(MixerSwap { mixer: new_mixer, strip_moves: vec![(0, 1)], bus_moves: vec![], fade: false })).ok().unwrap();
         port.poll(&mut running);
         let out = running.process(64).unwrap().0[10];
         assert!((out - 0.375).abs() < 1e-5, "moved A (0.25) + new B (0.125) = {out}");
         assert!(swapped.pop().is_ok(), "the old mixer comes back to be freed off the audio thread");
+    }
+
+    #[test]
+    fn a_profile_switch_fades_out_swaps_and_fades_in_without_a_jump() {
+        // Running: a constant 0.5 to the main bus. Next: the same input at
+        // -12 dB on its route (a different "profile").
+        let mut cfg = MixerConfig::default_layout();
+        let (a, bus) = (cfg.strips[0].id, cfg.buses[0].id);
+        cfg.apply(&Command::SetRoute { strip: a, bus, on: true, level_db: None }).unwrap();
+        cfg.apply(&Command::SetBusLimiter { bus, on: false }).unwrap();
+        let ids = |c: &MixerConfig| (c.strips.iter().map(|s| s.id).collect::<Vec<_>>(), c.buses.iter().map(|b| b.id).collect::<Vec<_>>());
+        let (s, b) = ids(&cfg);
+        let (mut tx, rx) = RingBuffer::new(8);
+        let inputs = |c: &MixerConfig| (0..c.strips.len()).map(|i| if i == 0 { StripInput::Constant([0.5, 0.5]) } else { StripInput::None }).collect::<Vec<_>>();
+        let sinks = |c: &MixerConfig| (0..c.buses.len()).map(|i| if i == 0 { BusSink::Main } else { BusSink::None }).collect::<Vec<_>>();
+        let mut running = Mixer::new(48_000, &cfg, inputs(&cfg), sinks(&cfg), rx, Arc::new(MeterBank::new(&s, &b)));
+        let mut next = cfg.clone();
+        next.apply(&Command::SetRoute { strip: a, bus, on: true, level_db: Some(-12.0) }).unwrap();
+        let (_tx2, rx2) = RingBuffer::new(8);
+        let new_mixer = Mixer::new(48_000, &next, inputs(&next), sinks(&next), rx2, Arc::new(MeterBank::new(&s, &b)));
+        let (mut swaps, swap_rx) = RingBuffer::new(4);
+        let (swap_back, _swapped) = RingBuffer::new(4);
+        let mut port = SwapPort { rx: swap_rx, back: swap_back, waited: 0 };
+
+        let mut out = Vec::new();
+        let block = |m: &mut Mixer, port: &mut SwapPort, out: &mut Vec<f32>| {
+            port.poll(m);
+            out.extend(m.process(64).unwrap().0.iter().step_by(2).copied());
+        };
+        for _ in 0..4 {
+            block(&mut running, &mut port, &mut out);
+        }
+        // The switch: fade out, then the swap (which waits for silence).
+        tx.push(RtMsg::Fade { to: 0.0 }).ok().unwrap();
+        swaps.push(Box::new(MixerSwap { mixer: new_mixer, strip_moves: vec![], bus_moves: vec![], fade: true })).ok().unwrap();
+        for _ in 0..40 {
+            block(&mut running, &mut port, &mut out);
+        }
+        let quiet = out.iter().copied().fold(f32::MAX, f32::min);
+        let biggest_step = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let end = *out.last().unwrap();
+        assert!(quiet < 1e-3, "it went silent in between ({quiet})");
+        // A 15 ms ramp over 0.5 moves about 0.0007 per sample; a jump would be 0.25+.
+        assert!(biggest_step < 0.002, "no jump: biggest step {biggest_step}");
+        assert!((end - 0.5 * 0.2512).abs() < 1e-3, "the new level after: {end}");
+        assert!((out[10] - 0.5).abs() < 1e-6, "the old level before");
     }
 }
 

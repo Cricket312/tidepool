@@ -11,13 +11,14 @@ use tidepool_proto::model::{Command, MixerConfig};
 use crate::{with_app, App, AppWindow, FeatureRow, Features};
 
 /// The parts in the order shown: key, title, what it is and what "off" does.
-const PARTS: [(&str, &str, &str); 6] = [
+const PARTS: [(&str, &str, &str); 7] = [
     ("vst3", "VST3 plugins", "Effects from other makers, each in its own process. Off: no plugin starts, plugin effects pass audio through untouched, and there's no scanning."),
     ("network", "Network audio (VBAN)", "Audio to and from other computers on your network (Audio page). Off: nothing is sent or received."),
     ("recording", "Recording", "Multitrack recording. Off: the Record page is hidden and recording can't start."),
-    ("hotkeys", "Macro hotkeys", "Keyboard shortcuts that press macro buttons from any app. Off: none are registered, so other apps get those keys."),
+    ("hotkeys", "Hotkeys", "Keyboard shortcuts for macro buttons and profiles, from any app. Off: none are registered, so other apps get those keys."),
     ("api_clients", "Other apps", "The macro pad, Aqua Glass and scripts, through Tidepool's local API. Off: only this window connects, and apps already connected are disconnected."),
     ("diagnostics", "Diagnostics", "Engine statistics (Diagnostics page). Off: the page is hidden and nothing is gathered."),
+    ("auto_profiles", "Automatic profiles", "Profiles that switch on their own while an app runs or a device is plugged in (Profiles, above). Off: nothing is watched. Every profile shares this switch."),
 ];
 
 fn feature_of(key: &str) -> Option<Feature> {
@@ -27,6 +28,7 @@ fn feature_of(key: &str) -> Option<Feature> {
         "hotkeys" => Feature::Hotkeys,
         "api_clients" => Feature::ApiClients,
         "diagnostics" => Feature::Diagnostics,
+        "auto_profiles" => Feature::AutoProfiles,
         _ => return None,
     })
 }

@@ -13,6 +13,7 @@ pub mod ipc;
 pub mod macros;
 pub mod model;
 pub mod presets;
+pub mod profiles;
 pub mod recording;
 pub mod surround;
 pub mod vban;

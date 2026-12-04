@@ -28,9 +28,10 @@ pub enum Kind {
     ChainPreset,
     RecStart,
     RecStop,
+    LoadProfile,
 }
 
-pub const KINDS: [(Kind, &str); 13] = [
+pub const KINDS: [(Kind, &str); 14] = [
     (Kind::MuteIn, "Mute an input"),
     (Kind::UnmuteIn, "Unmute an input"),
     (Kind::MuteOut, "Mute an output"),
@@ -44,6 +45,7 @@ pub const KINDS: [(Kind, &str); 13] = [
     (Kind::ChainPreset, "Load a chain preset"),
     (Kind::RecStart, "Start recording"),
     (Kind::RecStop, "Stop recording"),
+    (Kind::LoadProfile, "Switch to a profile"),
 ];
 
 const DEFAULT_COLOR: &str = "#3ddbb5";
@@ -58,6 +60,7 @@ enum Pick {
     Buses,
     Both,
     Presets,
+    Profiles,
 }
 
 fn picks(kind: Kind) -> (Pick, Pick) {
@@ -69,6 +72,7 @@ fn picks(kind: Kind) -> (Pick, Pick) {
         BypassOn | BypassOff => (Pick::Both, Pick::None),
         ChainPreset => (Pick::Both, Pick::Presets),
         RecStart | RecStop => (Pick::None, Pick::None),
+        LoadProfile => (Pick::Profiles, Pick::None),
     }
 }
 
@@ -79,7 +83,16 @@ fn targets(cfg: &MixerConfig, p: Pick) -> Vec<(String, Target)> {
         Pick::Strips => strips.collect(),
         Pick::Buses => buses.collect(),
         Pick::Both => strips.map(|(n, t)| (format!("Input: {n}"), t)).chain(buses.map(|(n, t)| (format!("Output: {n}"), t))).collect(),
-        Pick::None | Pick::Presets => Vec::new(),
+        Pick::None | Pick::Presets | Pick::Profiles => Vec::new(),
+    }
+}
+
+/// What a picker lists.
+fn pick_names(cfg: &MixerConfig, p: Pick) -> Vec<String> {
+    match p {
+        Pick::Presets => chain_preset_menu(&cfg.presets).0,
+        Pick::Profiles => cfg.profiles.list.iter().map(|p| p.name.clone()).collect(),
+        p => targets(cfg, p).into_iter().map(|(n, _)| n).collect(),
     }
 }
 
@@ -122,6 +135,7 @@ pub fn build(cfg: &MixerConfig, kind: Kind, t: usize, t2: usize, db: f32) -> Opt
         }
         Kind::RecStart => Some(MacroAction::StartRecording),
         Kind::RecStop => Some(MacroAction::StopRecording),
+        Kind::LoadProfile => cfg.profiles.list.get(t).map(|p| MacroAction::LoadProfile { profile: p.id }),
     }
 }
 
@@ -131,6 +145,7 @@ pub fn inverse(a: &MacroAction) -> Option<MacroAction> {
     match a {
         MacroAction::StartRecording => Some(MacroAction::StopRecording),
         MacroAction::StopRecording => Some(MacroAction::StartRecording),
+        MacroAction::LoadProfile { .. } => None,
         MacroAction::Command { command } => match command {
             Command::SetMute { strip, on } => c(Command::SetMute { strip: *strip, on: !on }),
             Command::SetBusMute { bus, on } => c(Command::SetBusMute { bus: *bus, on: !on }),
@@ -161,6 +176,10 @@ pub fn describe(cfg: &MixerConfig, a: &MacroAction) -> String {
     match a {
         MacroAction::StartRecording => "Start recording".into(),
         MacroAction::StopRecording => "Stop recording".into(),
+        MacroAction::LoadProfile { profile } => match cfg.profiles.get(*profile) {
+            Some(p) => format!("Switch to the profile \"{}\"", p.name),
+            None => "Switch to a profile (deleted)".into(),
+        },
         MacroAction::Command { command } => match command {
             Command::SetMute { strip: s, on: true } => format!("Mute {}", strip(*s)),
             Command::SetMute { strip: s, on: false } => format!("Unmute {}", strip(*s)),
@@ -331,14 +350,10 @@ impl App {
         store.set_macro_kind(self.mu.kind as i32);
         let (p1, p2) = picks(kind);
         store.set_macro_show_target(p1 != Pick::None);
-        store.set_macro_targets(strings(targets(cfg, p1).into_iter().map(|(n, _)| n).collect()));
+        store.set_macro_targets(strings(pick_names(cfg, p1)));
         store.set_macro_target(self.mu.target as i32);
         store.set_macro_show_target2(p2 != Pick::None);
-        let second: Vec<String> = match p2 {
-            Pick::Presets => chain_preset_menu(&cfg.presets).0,
-            p => targets(cfg, p).into_iter().map(|(n, _)| n).collect(),
-        };
-        store.set_macro_targets2(strings(second));
+        store.set_macro_targets2(strings(pick_names(cfg, p2)));
         store.set_macro_target2(self.mu.target2 as i32);
         store.set_macro_show_value(matches!(kind, Kind::InFader | Kind::OutFader));
         store.set_macro_value_norm(db_to_norm(self.mu.db));
@@ -566,6 +581,17 @@ mod tests {
         assert_eq!(describe(&cfg, &mute), "Mute (removed)");
         let other = MacroAction::Command { command: Command::SetPan { strip: 1, pan: 0.0 } };
         assert_eq!(describe(&cfg, &other), "Other: set_pan");
+        // "Switch to a profile": the picker lists profiles; no opposite.
+        assert_eq!(build(&cfg, Kind::LoadProfile, 0, 0, 0.0), None, "no profiles yet");
+        cfg.profiles.add("Music").unwrap();
+        let gaming = cfg.profiles.add("Gaming").unwrap();
+        assert_eq!(pick_names(&cfg, picks(Kind::LoadProfile).0), ["Music", "Gaming"]);
+        let switch = build(&cfg, Kind::LoadProfile, 1, 0, 0.0).unwrap();
+        assert_eq!(switch, MacroAction::LoadProfile { profile: gaming });
+        assert_eq!(describe(&cfg, &switch), "Switch to the profile \"Gaming\"");
+        assert_eq!(inverse(&switch), None);
+        cfg.profiles.list.retain(|p| p.id != gaming);
+        assert_eq!(describe(&cfg, &switch), "Switch to a profile (deleted)");
     }
 
     #[test]

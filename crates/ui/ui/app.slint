@@ -1,15 +1,15 @@
 import { Theme, Icons } from "theme.slint";
-import { Icon, PrimaryButton, GhostButton } from "widgets.slint";
+import { Icon, PrimaryButton, GhostButton, Dropdown } from "widgets.slint";
 import { Store } from "store.slint";
 import { MixerPage } from "mixer.slint";
 import { InspectorPanel } from "inspector.slint";
 import { AppsPage, AudioPage, DiagnosticsPage, RecordPage, MacrosPage } from "pages.slint";
-import { SettingsPage, Appearance, Features } from "settings.slint";
+import { SettingsPage, Appearance, Features, Profiles, ProfileRow, BackupRow } from "settings.slint";
 import { RoutingPage } from "routing.slint";
 import { Layout } from "layout.slint";
 import { CompactMixer, MixerRows, MinimalView, ModeSwitch, MinimalSize } from "modes.slint";
 
-export { Theme, Store, Appearance, Layout, Features }
+export { Theme, Store, Appearance, Layout, Features, Profiles, ProfileRow, BackupRow }
 
 // The sidebar's pages: icon and name by page number.
 global Nav {
@@ -166,6 +166,19 @@ export component AppWindow inherits Window {
                                     Store.page-changed(6);
                                 }
                             }
+                        }
+                    }
+                    // Profile.
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Dropdown {
+                            width: 150px;
+                            height: 28px;
+                            placeholder: "No profile";
+                            items: Profiles.menu-items;
+                            current: Profiles.active-index;
+                            selected(i) => { Profiles.menu-selected(i); }
                         }
                     }
                     // Interface mode.
