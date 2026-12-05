@@ -4,6 +4,8 @@
 //!
 //! Other apps (anything but Tidepool's own window, told apart by its program
 //! file) are turned away while Settings → Features → "Other apps" is off.
+//! Otherwise the control loop decides what each may do, by its program file
+//! (`tidepool_proto::access`).
 
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -72,7 +74,8 @@ pub fn serve(tx: Sender<Ctl>) {
             }
         };
         let pid = pipe.client_pid();
-        let own = pid.is_some_and(costs::is_own_window);
+        let program = pid.and_then(costs::process_path).map(|p| p.to_string_lossy().into_owned());
+        let own = program.as_deref().is_some_and(costs::is_own_window_path);
         if !own && !OTHER_APPS.load(Ordering::Relaxed) {
             info!("turned away an app (process {}): other apps are switched off", pid.unwrap_or(0));
             let mut w = PipeStream(pipe.clone());
@@ -85,7 +88,7 @@ pub fn serve(tx: Sender<Ctl>) {
         let id = next_id;
         next_id += 1;
         let (ev_tx, ev_rx) = mpsc::sync_channel::<Event>(256);
-        if tx.send(Ctl::Connected { id, tx: ev_tx, own }).is_err() {
+        if tx.send(Ctl::Connected { id, tx: ev_tx, own, program }).is_err() {
             return;
         }
         track(id, Some(pipe.clone()));

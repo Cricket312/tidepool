@@ -120,6 +120,8 @@ pub fn stats(secs: u64) {
 pub fn send(reqs: &[String]) {
     let (mut w, r) = connect();
     let rx = reader_thread(r);
+    // Named, so Tidepool can say who's asking (Settings → Other apps).
+    write_msg(&mut w, &Request::Hello { client: "Tidepool command line".into(), protocol: PROTOCOL_VERSION }).unwrap();
     for j in reqs {
         match serde_json::from_str::<Request>(j) {
             Ok(req) => write_msg(&mut w, &req).unwrap(),

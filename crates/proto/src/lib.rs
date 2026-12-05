@@ -6,7 +6,9 @@
 //!   uses to change it. The mixer view, routing matrix, and patchbay all edit
 //!   this one model through the same commands, so they can't diverge.
 //! - [`ipc`]: messages exchanged over the engine's local named pipe.
+//! - [`access`]: which apps may use it, and how much.
 
+pub mod access;
 pub mod effects;
 pub mod features;
 pub mod ipc;

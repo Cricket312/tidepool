@@ -2,12 +2,28 @@
 
 The engine serves every client (the Tidepool window, the macro pad companion, Aqua Glass, scripts) over one local named pipe.
 
-- **Pipe:** `\\.\pipe\tidepool-engine-<USERNAME>` (non-alphanumeric characters removed from the user name).
+- **Pipe:** `\\.\pipe\tidepool-engine-<USERNAME>` (non-alphanumeric characters removed from the user name). For development, the `TIDEPOOL_INSTANCE` environment variable gives an engine a pipe of its own (`…-<USERNAME>-<instance>`), so a test engine can run beside the one in use; the window or engine it starts inherits it.
 - **Framing:** one JSON object per line, UTF-8, `\n`-terminated. Lines are limited to 1 MiB.
 - **Access:** current Windows user and SYSTEM only. Remote clients are rejected. Low-integrity processes and AppContainers can't connect.
+- **Apps are asked about once** (Settings → Other apps, below). Tidepool's own window can do everything; any other program is known by its program file, and the user decides what it may do.
 - **Other apps can be switched off** (Settings → Features → Other apps, or `set_feature {feature: "api_clients", on: false}`). Then only Tidepool's own window connects, recognised by its program file (`tidepool.exe` next to the engine). Any other process, `tidepool-engine --send` included, gets one `error` ("Tidepool doesn't accept other apps right now…") and the pipe closes; apps already connected get the same and are disconnected.
 - **Versioning:** `protocol` is currently `2` (2 added virtual cables, route delays and permission requests). Clients should check `Event::Hello.protocol` and ignore unknown fields.
 - **Types:** the canonical definitions are in `crates/proto/src/ipc.rs` and `crates/proto/src/model.rs`.
+
+## Apps and what they may do
+
+The first time a program connects, Tidepool asks the user (a question under the window's top bar; the engine opens the window once for each new program while it runs). Until they answer, the app gets `{"ev":"access","access":null}` after its `hello` and an `error` for anything else. The answer is remembered by program file (shared by every profile) and can be changed in Settings → Other apps:
+
+| Level | `access` | What it may do |
+|---|---|---|
+| Full control | `{"level":"full"}` | Everything below, except what only the window can do |
+| Its own channel | `{"level":"channels","targets":[{"kind":"strip","id":5}]}` | Watch, and change those inputs and outputs: name, colour, gain, fader, pan, mute, solo, mono, phase; EQ and effects (presets loaded, not saved); where an input goes (`set_route`, route delay, options, surround position) and an output's sends. Not what an input hears, an output's device, or anything else. A sidechain key must be one of its channels too |
+| Watch only | `{"level":"watch"}` | `get_state`, `subscribe_meters`, `list_devices`, `list_sessions`, `get_stats`, `list_factory_presets`, `list_plugins`, and every broadcast |
+| Blocked | `{"level":"blocked"}` | Nothing: the pipe closes at connect with an `error` |
+
+Only the window can approve apps (`set_api_access`, `forget_api_app`), give Windows permissions (`set_defaults_permission`, `set_app_devices_permission`) and store its layout (`set_profile_ui`). A refused request gets an `error` saying why ("this app may only change its own channels (Music; …)"). When the user changes an app's answer, its connections get a new `access` event; blocking it closes them. Apps waiting for an answer get no broadcasts. `tidepool-engine --send` is an app like any other ("Tidepool command line").
+
+This keeps programs that have no business with the mix from changing it. It isn't a wall between programs of the same Windows user, which can also edit Tidepool's files.
 
 ## Lifecycle
 
@@ -20,7 +36,7 @@ The engine serves every client (the Tidepool window, the macro pad companion, Aq
 
 | op | Fields | Reply |
 |---|---|---|
-| `hello` | `client`, `protocol` | (none) |
+| `hello` | `client` (a name for the user to recognise it by, up to 64 characters), `protocol` | an app gets `access` |
 | `get_state` | | `state` |
 | `command` | `command` (see below) | `applied` broadcast, or `error` |
 | `subscribe_meters` | `hz` (1–60; 0 stops) | `meters` stream |
@@ -108,6 +124,8 @@ MIDI (Settings → MIDI; in the config as `midi`, part of the setup, so each pro
 - `add_midi_mapping {mapping}` (a new id; at most 256; refused if that controller's control already does something), `set_midi_mapping {mapping}` (same `id`), `remove_midi_mapping {id}`;
 - the engine opens only the controllers that mappings name (every one while learning) and looks for them every 2 s while any is wanted. Each control's output, when the controller has one with the same name ("MIDIIN2 (x)" and "MIDIOUT2 (x)" count as the same), gets the value it should show: a fader's or pan's position, a mute's light, a macro button's light (a toggle while on, a hold button while held). Values are sent when they change, and all again when the output opens; a fader moved by hand isn't sent its own value back.
 
+Other apps (Settings → Other apps; in the config as `api_apps: [{path, name, access}]`, shared by every profile; only Tidepool's window can send these): `set_api_access {path, name?, access}` (adds or changes an app; `path` is its program file, compared without regard to case; `channels` needs at least one input or output that exists; at most 64 apps), `forget_api_app {path}` (it's asked about again next time).
+
 Network audio (VBAN; in the config as `vban: {enabled, incoming: [{id, name, from, port}], outgoing: [{id, name, to, port, format}]}`): `set_vban_enabled {on}` (off by default: nothing is sent or received while it's off), `add_vban_incoming {name, from, port?}`, `add_vban_outgoing {name, to, port?, format?: "int16"|"int24"|"float32"}` (names 1–16 characters; addresses IPv4 on the local network, private, link-local or loopback, others refused; port 6980 by default; at most 16 of each), `remove_vban_stream {id}` (strips and buses using it fall back to none). Sources `{"type":"vban","stream":<incoming id>}`, outputs `{"type":"vban","stream":<outgoing id>}`. A sender must run at the engine's sample rate (the status names the rate it has otherwise). An incoming loopback stream that a strip hears while its audio reaches the bus sending that stream is refused as a feedback loop.
 
 Surround: `set_bus_layout {bus, layout: "stereo"|"quad"|"surround51"|"surround71"}` (in the config as the bus's `layout`, left out for stereo; channel order L, R, C, LFE, rear L, rear R, side L, side R, as Windows orders them; a cable output needs that many channels from its `first_channel`). `set_route_position {strip, bus, position: "front"|"center"|"lfe"|"rear"|"side"|"wide"|"all"}`: where that route lands on a surround bus (the route's `position`, left out for front; ignored on stereo buses). Meter entries of a surround bus are its stereo downmix.
@@ -150,6 +168,8 @@ Status additions:
 
 Devices that belong to a cable carry `"cable": <id>`.
 
+`access {access}` (to an app: what it may do; `null` while the user is asked), `api_requests {apps: [{path, name}]}` (to the window: apps waiting for an answer).
+
 Clients should ignore events they don't recognise; new ones are added without a protocol bump. Match meters to strips by `id`, not by position: the engine's order can differ from the display order after a reorder.
 
 Send `{"op":"hello","client":"<name>",...}` with a stable name. The window uses `tidepool-ui`, which the tray relies on to find it.
@@ -165,6 +185,5 @@ tidepool-engine --send '{"op":"command","command":{"cmd":"set_eq_band","target":
 ```
 
 ## Planned for integrations (Phase 7)
-- Per-client capability tokens, so a macro pad can control volumes without being able to change routing.
 - Aqua Glass PCM over shared memory (a dedicated, driver-free channel).
 - Name-based addressing (e.g. `"strip":"Microphone"`) for simple clients.

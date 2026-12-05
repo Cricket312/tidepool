@@ -90,11 +90,11 @@ pub fn process_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
-/// Whether `pid` is Tidepool's own window: tidepool.exe next to this engine.
-pub fn is_own_window(pid: u32) -> bool {
-    let (Some(p), Ok(me)) = (process_path(pid), std::env::current_exe()) else { return false };
-    let want = me.with_file_name("tidepool.exe");
-    p.to_string_lossy().eq_ignore_ascii_case(&want.to_string_lossy())
+/// Whether a program file is Tidepool's own window (tidepool.exe next to
+/// this engine).
+pub fn is_own_window_path(path: &str) -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    path.eq_ignore_ascii_case(&me.with_file_name("tidepool.exe").to_string_lossy())
 }
 
 /// Totals for one part since the previous measurement.
@@ -191,7 +191,9 @@ mod tests {
         assert!(busy > 0.33, "busy {busy:.2}");
         // The test runner is a process of ours, and not tidepool.exe.
         let me = std::process::id();
-        assert!(process_path(me).is_some());
-        assert!(!is_own_window(me));
+        let path = process_path(me).unwrap().to_string_lossy().into_owned();
+        assert!(!is_own_window_path(&path));
+        let window = std::env::current_exe().unwrap().with_file_name("TIDEPOOL.EXE");
+        assert!(is_own_window_path(&window.to_string_lossy()), "tidepool.exe next to the engine, in any case");
     }
 }

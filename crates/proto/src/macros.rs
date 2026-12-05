@@ -203,7 +203,9 @@ impl MacroAction {
                 Command::AddMacro { .. } | Command::SetMacro { .. } | Command::RemoveMacro { .. } | Command::MoveMacro { .. } => {
                     Err("a macro can't change macros".into())
                 }
-                Command::SetDefaultsPermission { .. } | Command::SetAppDevicesPermission { .. } => Err("a macro can't give or take permissions".into()),
+                Command::SetDefaultsPermission { .. } | Command::SetAppDevicesPermission { .. } | Command::SetApiAccess { .. } | Command::ForgetApiApp { .. } => {
+                    Err("a macro can't give or take permissions".into())
+                }
                 Command::ImportPresets { .. } => Err("a macro can't import presets".into()),
                 Command::AddMidiMapping { .. } | Command::SetMidiMapping { .. } | Command::RemoveMidiMapping { .. } => Err("a macro can't change MIDI mappings".into()),
                 Command::SetProfileName { .. } | Command::SetProfileAuto { .. } | Command::SetProfileHotkey { .. } => {

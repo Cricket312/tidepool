@@ -26,6 +26,7 @@ use crate::automation::{level_of, Holder, Run, TriggerWatch, TRIGGER_EVERY};
 use crate::midi::MidiHub;
 use tidepool_proto::midi::{encode, ControlMode, MidiControl, MidiEffect, MidiMapId, MidiMapping};
 use tidepool_proto::features::{Feature, FeatureCost};
+use tidepool_proto::access::{self, file_name, same_path, ApiAccess, ApiRequest};
 use tidepool_proto::ipc::ProfileStatus;
 use tidepool_proto::profiles::{ProfileFile, ProfileId};
 
@@ -51,7 +52,8 @@ pub type ClientId = u64;
 
 pub enum Ctl {
     /// `own`: Tidepool's own window (by its program file), not another app.
-    Connected { id: ClientId, tx: SyncSender<Event>, own: bool },
+    /// `program`: its program file, when Windows says.
+    Connected { id: ClientId, tx: SyncSender<Event>, own: bool, program: Option<String> },
     Gone(ClientId),
     Request { id: ClientId, req: Request },
     Engine(EngineEvent),
@@ -63,10 +65,34 @@ pub enum Ctl {
     Midi { device: std::sync::Arc<str>, msg: u32 },
 }
 
+/// What a connection may do.
+#[derive(Clone, Debug, PartialEq)]
+enum Access {
+    /// Tidepool's own window.
+    Own,
+    /// An app the user hasn't answered about yet: only `hello`.
+    Asking,
+    App(ApiAccess),
+}
+
+impl Access {
+    /// Whether it gets the state and what changes.
+    fn watches(&self) -> bool {
+        match self {
+            Access::Own => true,
+            Access::Asking => false,
+            Access::App(a) => a.watches(),
+        }
+    }
+}
+
 struct Client {
     name: String,
     /// Tidepool's own window (not another app using the API).
     own: bool,
+    /// Its program file.
+    program: Option<String>,
+    access: Access,
     tx: SyncSender<Event>,
     meter_interval: Option<Duration>,
     last_meter: Instant,
@@ -198,6 +224,10 @@ pub struct Server {
     last_midi_scan: Instant,
     midi_busy: Duration,
     midi_reported: Duration,
+    /// Apps waiting for the user's answer (Settings → Other apps).
+    asking: Vec<ApiRequest>,
+    /// Apps the window was opened for (once each while the engine runs).
+    opened_for: HashSet<String>,
 }
 
 impl Server {
@@ -301,6 +331,8 @@ impl Server {
             last_midi_scan: Instant::now(),
             midi_busy: Duration::ZERO,
             midi_reported: Duration::ZERO,
+            asking: Vec::new(),
+            opened_for: HashSet::new(),
         };
         s.sync_midi(false);
         s.daily_backup();
@@ -311,8 +343,128 @@ impl Server {
         s
     }
 
+    /// To every client that watches (not apps waiting for the user's
+    /// answer).
     fn broadcast(&mut self, ev: &Event) {
-        self.clients.retain(|_, c| !matches!(c.tx.try_send(ev.clone()), Err(TrySendError::Disconnected(_))));
+        self.clients.retain(|_, c| !c.access.watches() || !matches!(c.tx.try_send(ev.clone()), Err(TrySendError::Disconnected(_))));
+    }
+
+    /// To Tidepool's windows only.
+    fn broadcast_windows(&self, ev: &Event) {
+        for c in self.clients.values().filter(|c| c.own) {
+            let _ = c.tx.try_send(ev.clone());
+        }
+    }
+
+    /// What an app may do, by its program file.
+    fn access_for(&self, program: Option<&str>) -> Access {
+        match program.and_then(|p| self.config.api_apps.iter().find(|a| same_path(&a.path, p))) {
+            Some(a) => Access::App(a.access.clone()),
+            None => Access::Asking,
+        }
+    }
+
+    /// An app connected: turned away if blocked, asked about if new.
+    fn app_connected(&mut self, id: ClientId) {
+        let Some(c) = self.clients.get(&id) else { return };
+        let Some(path) = c.program.clone() else {
+            self.turn_away(id, "Tidepool couldn't tell which program this is, so it can't let it in".into());
+            return;
+        };
+        match c.access.clone() {
+            Access::App(ApiAccess::Blocked) => self.turn_away(id, "this app is blocked (Tidepool → Settings → Other apps)".into()),
+            Access::Asking => self.ask_about(&path),
+            _ => info!("app {id} connected: {}", file_name(&path)),
+        }
+    }
+
+    fn turn_away(&mut self, id: ClientId, message: String) {
+        info!("turned away app {id}: {message}");
+        self.reply(id, Event::Error { message });
+        self.clients.remove(&id);
+        self.let_go_all(|h| h == Holder::Client(id));
+        std::thread::spawn(move || ipc::disconnect(id));
+    }
+
+    /// Ask the user about a new app (the window shows it; it's opened once
+    /// for each app while the engine runs).
+    fn ask_about(&mut self, path: &str) {
+        if !self.asking.iter().any(|r| same_path(&r.path, path)) {
+            info!("asking the user about {}", file_name(path));
+            self.asking.push(ApiRequest { path: path.to_string(), name: String::new() });
+            self.broadcast_requests();
+        }
+        if self.opened_for.insert(path.to_ascii_lowercase()) {
+            self.open_mixer();
+        }
+    }
+
+    fn broadcast_requests(&self) {
+        self.broadcast_windows(&Event::ApiRequests { apps: self.asking.clone() });
+    }
+
+    /// The user changed what apps may do: tell the apps connected, turn
+    /// away the blocked ones, and stop asking about those answered.
+    fn sync_app_access(&mut self) {
+        let mut changed = Vec::new();
+        let apps = &self.config.api_apps;
+        for (id, c) in self.clients.iter_mut().filter(|(_, c)| !c.own) {
+            let now = match c.program.as_deref().and_then(|p| apps.iter().find(|a| same_path(&a.path, p))) {
+                Some(a) => Access::App(a.access.clone()),
+                None => Access::Asking,
+            };
+            if now != c.access {
+                c.access = now.clone();
+                if !now.watches() {
+                    c.meter_interval = None;
+                    c.pending = None;
+                }
+                changed.push((*id, now, c.program.clone()));
+            }
+        }
+        for (id, now, program) in changed {
+            if now != Access::App(ApiAccess::Full) {
+                self.let_go_all(|h| h == Holder::Client(id));
+                if self.midi_learner == Some(id) {
+                    self.midi_learner = None;
+                    self.sync_midi(false);
+                    self.broadcast_midi();
+                }
+            }
+            match now {
+                Access::App(ApiAccess::Blocked) => self.turn_away(id, "the user blocked this app (Tidepool → Settings → Other apps)".into()),
+                Access::App(a) => self.reply(id, Event::Access { access: Some(a) }),
+                Access::Asking => {
+                    self.reply(id, Event::Access { access: None });
+                    if let Some(p) = program {
+                        self.ask_about(&p);
+                    }
+                }
+                Access::Own => {}
+            }
+        }
+        let before = self.asking.len();
+        let apps = &self.config.api_apps;
+        self.asking.retain(|r| !apps.iter().any(|a| same_path(&a.path, &r.path)));
+        if self.asking.len() != before {
+            self.broadcast_requests();
+        }
+    }
+
+    /// Why this client can't make this request (None: it can).
+    fn refusal(&self, id: ClientId, req: &Request) -> Option<String> {
+        let c = self.clients.get(&id)?;
+        if matches!(req, Request::Hello { .. }) {
+            return None;
+        }
+        match &c.access {
+            Access::Own => None,
+            Access::Asking => Some("Tidepool is asking its user whether this app may use it (in Tidepool's window); until they answer, only hello works".into()),
+            Access::App(a) => {
+                let need = access::need_of(req);
+                (!a.allows(&need)).then(|| a.refusal(&need, &self.config))
+            }
+        }
     }
 
     fn reply(&self, id: ClientId, ev: Event) {
@@ -875,7 +1027,7 @@ impl Server {
                 info!("asking for permission to restore default devices");
                 self.pending_permission = Some(message.clone());
                 let has_ui = self.clients.values().any(|c| c.name == "tidepool-ui");
-                self.broadcast(&Event::PermissionRequest { kind: PermissionKind::RestoreDefaultDevices, message });
+                self.broadcast_windows(&Event::PermissionRequest { kind: PermissionKind::RestoreDefaultDevices, message });
                 if !has_ui {
                     self.open_mixer();
                 }
@@ -940,6 +1092,7 @@ impl Server {
             }
             Command::SetAppDevicesPermission { .. } => self.pending_app_device = None,
             Command::SetFeature { feature: Feature::ApiClients, on } => self.other_apps(*on),
+            Command::SetApiAccess { .. } | Command::ForgetApiApp { .. } => self.sync_app_access(),
             Command::SetFeature { feature: Feature::Hotkeys, .. } | Command::SetProfileHotkey { .. } => self.sync_hotkeys(),
             Command::SetFeature { feature: Feature::Midi, .. } | Command::AddMidiMapping { .. } | Command::SetMidiMapping { .. } | Command::RemoveMidiMapping { .. } => self.sync_midi(false),
             // Look again soon with the new rules.
@@ -1071,7 +1224,7 @@ impl Server {
 
     /// Show the window: raise it if one is connected, otherwise launch it.
     fn open_mixer(&mut self) {
-        let ui_ids: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.name == "tidepool-ui").map(|(id, _)| *id).collect();
+        let ui_ids: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.own && c.name == "tidepool-ui").map(|(id, _)| *id).collect();
         if !ui_ids.is_empty() {
             for id in ui_ids {
                 self.reply(id, Event::Activate);
@@ -1090,10 +1243,34 @@ impl Server {
     }
 
     fn handle_request(&mut self, id: ClientId, req: Request) {
+        if let Some(message) = self.refusal(id, &req) {
+            self.reply(id, Event::Error { message });
+            return;
+        }
         match req {
             Request::Hello { client, .. } => {
+                let client: String = client.chars().take(64).collect();
+                if let Some(c) = self.clients.get(&id).filter(|c| !c.own) {
+                    // An app: what it may do; its name for the question.
+                    let access = match &c.access {
+                        Access::App(a) => Some(a.clone()),
+                        _ => None,
+                    };
+                    let _ = c.tx.try_send(Event::Access { access });
+                    if let Some(p) = c.program.clone() {
+                        if let Some(r) = self.asking.iter_mut().find(|r| same_path(&r.path, &p)) {
+                            if r.name != client {
+                                r.name = client.clone();
+                                self.broadcast_requests();
+                            }
+                        }
+                    }
+                }
                 if let Some(c) = self.clients.get_mut(&id) {
-                    let ui = client == "tidepool-ui";
+                    let ui = c.own && client == "tidepool-ui";
+                    if ui && !self.asking.is_empty() {
+                        let _ = c.tx.try_send(Event::ApiRequests { apps: self.asking.clone() });
+                    }
                     c.name = client;
                     if let (true, Some(message)) = (ui, self.pending_permission.clone()) {
                         let _ = c.tx.try_send(Event::PermissionRequest { kind: PermissionKind::RestoreDefaultDevices, message });
@@ -1150,7 +1327,7 @@ impl Server {
                          the same setting as Windows' \"App volume and device preferences\". Tidepool only does this when you ask for a specific app."
                     );
                     self.pending_app_device = Some((pid, flow, device_id, message.clone()));
-                    self.broadcast(&Event::PermissionRequest { kind: PermissionKind::ChangeAppDevices, message });
+                    self.broadcast_windows(&Event::PermissionRequest { kind: PermissionKind::ChangeAppDevices, message });
                 }
             },
             Request::SetSessionMute { session, on } => {
@@ -1822,7 +1999,7 @@ impl Server {
         while !self.shutdown {
             let timeout = self.next_wake().saturating_duration_since(Instant::now());
             match rx.recv_timeout(timeout) {
-                Ok(Ctl::Connected { id, tx, own }) => {
+                Ok(Ctl::Connected { id, tx, own, program }) => {
                     let _ = tx.try_send(Event::Hello {
                         server: "tidepool-engine".into(),
                         protocol: PROTOCOL_VERSION,
@@ -1833,6 +2010,8 @@ impl Server {
                         Client {
                             name: String::new(),
                             own,
+                            access: if own { Access::Own } else { self.access_for(program.as_deref()) },
+                            program,
                             tx,
                             meter_interval: None,
                             last_meter: Instant::now(),
@@ -1840,6 +2019,9 @@ impl Server {
                             last_stats: None,
                         },
                     );
+                    if !own {
+                        self.app_connected(id);
+                    }
                 }
                 Ok(Ctl::Gone(id)) => {
                     self.clients.remove(&id);

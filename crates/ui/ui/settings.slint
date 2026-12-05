@@ -123,6 +123,37 @@ export global Profiles {
     callback back-up-now();
 }
 
+// Settings → Other apps (apps_ui.rs).
+export struct ApiAppRow {
+    path: string,
+    name: string,
+    // Its program file (and other channels it may change).
+    detail: string,
+    // 0 full control, 1 its own channel, 2 watch only, 3 blocked.
+    level: int,
+    // Its channel, in `ApiApps.channels`.
+    channel: int,
+}
+
+export global ApiApps {
+    in property <[ApiAppRow]> rows;
+    in property <[string]> levels;
+    in property <[string]> channels;
+    // Settings → Features → Other apps.
+    in property <bool> enabled: true;
+    // The first app waiting for an answer (the question under the top bar).
+    in property <string> ask-path;
+    in property <string> ask-name;
+    // An input that plays it (empty if none).
+    in property <string> ask-channel;
+    in property <int> ask-more;
+    // 0 not now, 1 full control, 2 its own channel, 3 watch only, 4 block.
+    callback answer(int);
+    callback level-set(string, int);
+    callback channel-set(string, int);
+    callback forget(string);
+}
+
 // Settings → MIDI (midi_ui.rs).
 export struct MidiRow {
     id: int,
@@ -210,7 +241,7 @@ component Swatch inherits Rectangle {
 
 export component SettingsPage inherits VerticalLayout {
     spacing: Theme.s4;
-    PageHeader { title: "Settings"; subtitle: "Appearance, the interface, profiles, MIDI controllers and optional features. Audio settings live on the Audio page."; }
+    PageHeader { title: "Settings"; subtitle: "Appearance, the interface, profiles, MIDI controllers, other apps and optional features. Audio settings live on the Audio page."; }
     ScrollView {
         VerticalLayout {
             spacing: Theme.s3;
@@ -361,7 +392,7 @@ export component SettingsPage inherits VerticalLayout {
                         GhostButton { label: "Import…"; clicked => { Profiles.import(); } }
                     }
                     Text {
-                        text: "A profile is a whole setup: inputs and outputs, routing, effects, devices, macro buttons, recording, network audio, optional features, and this window's layout. Cables, permissions, presets and plugin folders are shared by every profile. Switching fades the sound out and back in, so nothing clicks.";
+                        text: "A profile is a whole setup: inputs and outputs, routing, effects, devices, macro buttons, recording, network audio, optional features, and this window's layout. Cables, permissions, other apps' access, presets and plugin folders are shared by every profile. Switching fades the sound out and back in, so nothing clicks.";
                         color: Theme.text-3;
                         font-size: Theme.f-sm;
                         wrap: word-wrap;
@@ -550,6 +581,46 @@ export component SettingsPage inherits VerticalLayout {
                         if Midi.learning : GhostButton { label: "Cancel"; clicked => { Midi.learn(false); } }
                     }
                     if Midi.learning : Text { text: "Move a control on your controller: a fader or knob, or press a button."; color: Theme.accent; font-size: Theme.f-sm; wrap: word-wrap; }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
+                    Text { text: "Other apps"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    Text {
+                        text: "Apps that use Tidepool's local API: a macro pad, Aqua Glass, scripts. Each is asked about once, by its program file. Full control can change anything in the mix; its own channel lets an app change only that input or output (level, mute, pan, EQ, effects, where it goes); watch only shows it names, states and levels.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-sm;
+                        wrap: word-wrap;
+                    }
+                    if !ApiApps.enabled : Text { text: "Other apps are switched off (Features, below): only this window connects."; color: Theme.text-2; font-size: Theme.f-sm; wrap: word-wrap; }
+                    if ApiApps.rows.length == 0 : Text { text: "No apps yet. When one connects, Tidepool asks you what it may do."; color: Theme.text-2; font-size: Theme.f-sm; }
+                    for r in ApiApps.rows : Rectangle {
+                        height: 46px;
+                        border-radius: Theme.r-sm;
+                        background: Theme.card-hover;
+                        HorizontalLayout {
+                            padding-left: Theme.s2;
+                            padding-right: Theme.s1;
+                            spacing: Theme.s2;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text { text: r.name; color: Theme.text; font-size: Theme.f-sm; overflow: elide; }
+                                Text { text: r.detail; color: Theme.text-3; font-size: Theme.f-xs; overflow: elide; }
+                            }
+                            if r.level == 1 : VerticalLayout {
+                                alignment: center;
+                                Dropdown { width: 200px; items: ApiApps.channels; current: r.channel; selected(i) => { ApiApps.channel-set(r.path, i); } }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Dropdown { width: 160px; items: ApiApps.levels; current: r.level; selected(i) => { ApiApps.level-set(r.path, i); } }
+                            }
+                            VerticalLayout { alignment: center; GhostButton { label: "Forget"; min-width: 64px; height: 26px; clicked => { ApiApps.forget(r.path); } } }
+                        }
+                    }
                 }
             }
             Card {

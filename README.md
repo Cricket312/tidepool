@@ -14,7 +14,7 @@ A lightweight Windows audio mixer and routing engine: a native replacement for V
 | 4 | Routing matrix and visual patchbay | ✅ Done |
 | 5 | Advanced effects and VST3 | ✅ Done: chains, 20 built-in effects, sidechain and ducking, noise suppression, presets, live editors, latency compensation, VST3 hosting |
 | 6 | Voicemeeter feature parity | ✅ Done: multitrack recording, macro buttons, channel remapping, WASAPI exclusive, surround buses, ASIO (optional module), VBAN, virtual ASIO (feasibility prototype) |
-| 7 | Customisation and integrations (themes, profiles, MIDI, macro pad) | In progress: appearance, interface modes, optional features, profiles, automation and MIDI done; integrations next |
+| 7 | Customisation and integrations (themes, profiles, MIDI, macro pad) | In progress: appearance, interface modes, optional features, profiles, automation and MIDI done; integrations under way (apps asked about once) |
 | 8 | Optimisation, installer, release | ⬜ Not started |
 
 ## What works now
@@ -36,6 +36,7 @@ A lightweight Windows audio mixer and routing engine: a native replacement for V
 - **Virtual cables** (up to 8): each one appears in Windows as "Speakers (name)" for apps to play into and "Microphone (name)" for apps to record from ("Line (name)" for USB Audio 2.0 cables, which can also have 4, 6 or 8 channels and run at 44.1 to 192 kHz). Use one as a strip's input to hear and process apps (e.g. a game), or as a bus's output to feed apps (e.g. Discord's microphone). They need [usbip-win2](DRIVER.md), a Microsoft-signed driver; Tidepool's own part is user-mode code only.
 - Tidepool keeps your default devices when a cable connects. Windows would switch them to the cable, and Tidepool switches them back once you allow it.
 - Windows per-app volume and mute (Apps page).
+- Other apps (a macro pad, Aqua Glass, scripts) are asked about once: full control, only their own channel, watch only, or blocked (Settings → Other apps).
 - The audio engine runs as its own background process. Closing, minimising or crashing the window never interrupts audio, and the window restarts the engine if the engine dies.
 - Settings are saved automatically, written crash-safely, with a last-known-good backup.
 

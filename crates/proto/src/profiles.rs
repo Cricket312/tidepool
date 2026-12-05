@@ -250,13 +250,14 @@ impl ProfileFile {
 impl MixerConfig {
     /// The setup a profile holds: this config without what every profile
     /// shares (cables and permissions, presets, plugin folders, the
-    /// profile list).
+    /// profile list, the apps allowed to use the API).
     pub fn setup(&self) -> MixerConfig {
         let mut c = self.clone();
         c.virtual_devices = VirtualDevices::default();
         c.presets = PresetLibrary::default();
         c.plugin_folders = Vec::new();
         c.profiles = Profiles::default();
+        c.api_apps = Vec::new();
         c
     }
 
@@ -267,6 +268,7 @@ impl MixerConfig {
         c.presets = self.presets.clone();
         c.plugin_folders = self.plugin_folders.clone();
         c.profiles = self.profiles.clone();
+        c.api_apps = self.api_apps.clone();
         c.features.auto_profiles = self.features.auto_profiles;
         // Ids only ever grow, so nothing made later reuses one.
         c.next_id = c.next_id.max(self.next_id);

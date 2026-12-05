@@ -21,6 +21,7 @@ mod plugins_ui;
 mod presets_ui;
 mod profiles_ui;
 mod midi_ui;
+mod apps_ui;
 mod record_ui;
 mod routing;
 mod view;
@@ -102,6 +103,8 @@ struct App {
     /// Settings → Profiles.
     pu: profiles_ui::ProfileUi,
     mi: midi_ui::MidiUi,
+    /// Settings → Other apps.
+    au: apps_ui::AppsUi,
     /// Commands made in a demo window, applied to its own mix only.
     demo_cmds: RefCell<Vec<Command>>,
     data_dir: Option<String>,
@@ -192,6 +195,7 @@ impl App {
         self.refresh_features();
         self.refresh_profiles();
         self.refresh_midi();
+        self.refresh_apps();
         self.refresh_presets();
         self.refresh_asio();
         self.refresh_vban();
@@ -859,6 +863,9 @@ impl App {
             Event::Backups { backups } => self.on_backups(backups),
             Event::Midi { inputs, learning, .. } => self.on_midi_ports(inputs, learning),
             Event::MidiLearned { device, control, .. } => self.on_midi_learned(device, control),
+            Event::ApiRequests { apps } => self.on_api_requests(apps),
+            // For other apps: what they may do.
+            Event::Access { .. } => {}
             // The window has the factory presets built in.
             Event::FactoryPresets { .. } => {}
             Event::Error { message } => {
@@ -1150,6 +1157,7 @@ fn main() -> Result<(), slint::PlatformError> {
             costs: Vec::new(),
             pu: Default::default(),
             mi: Default::default(),
+            au: Default::default(),
             demo_cmds: RefCell::new(Vec::new()),
             prefs,
             data_dir,
@@ -1165,6 +1173,7 @@ fn main() -> Result<(), slint::PlatformError> {
     features_ui::connect(&ui);
     profiles_ui::connect(&ui);
     midi_ui::connect(&ui);
+    apps_ui::connect(&ui);
 
     // Developer flags for scripted screenshots and testing (not user-facing):
     // --dev-page N, --dev-select strip:ID|bus:ID, --dev-tab N, --dev-menu ID,

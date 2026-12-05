@@ -18,12 +18,19 @@ pub const MAX_LINE: usize = 1 << 20;
 /// Pipe name, unique per Windows user so two users' engines don't collide.
 /// Access is additionally restricted to the owner by the pipe's DACL.
 pub fn pipe_name() -> String {
-    let user: String = std::env::var("USERNAME")
-        .unwrap_or_else(|_| "user".into())
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    format!(r"\\.\pipe\tidepool-engine-{user}")
+    pipe_name_for(&std::env::var("USERNAME").unwrap_or_else(|_| "user".into()), std::env::var("TIDEPOOL_INSTANCE").ok().as_deref())
+}
+
+/// The pipe for a user. `instance` (the `TIDEPOOL_INSTANCE` variable, for
+/// development) gives an engine a pipe of its own, so a test engine can run
+/// beside the one in use; a window or engine it starts inherits it.
+pub fn pipe_name_for(user: &str, instance: Option<&str>) -> String {
+    let clean = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(32).collect::<String>();
+    let user = clean(user);
+    match instance.map(clean).filter(|i| !i.is_empty()) {
+        Some(i) => format!(r"\\.\pipe\tidepool-engine-{user}-{i}"),
+        None => format!(r"\\.\pipe\tidepool-engine-{user}"),
+    }
 }
 
 use crate::profiles::ProfileId;
@@ -143,6 +150,12 @@ pub enum Event {
     Midi { inputs: Vec<MidiPort>, outputs: Vec<MidiPort>, learning: bool },
     /// The control moved while learning (to the client that asked).
     MidiLearned { device: String, control: crate::midi::MidiControl, value: u16 },
+    /// To an app: what it may do (after `hello`, and when the user changes
+    /// it). None: Tidepool is asking the user; until then only `hello`
+    /// works.
+    Access { access: Option<crate::access::ApiAccess> },
+    /// To Tidepool's window: apps waiting for the user's answer.
+    ApiRequests { apps: Vec<crate::access::ApiRequest> },
     Error { message: String },
     /// Ask a connected window to show itself (tray "Open mixer").
     Activate,
@@ -402,6 +415,14 @@ pub fn read_msg<R: BufRead, T: DeserializeOwned>(r: &mut R, line: &mut String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipe_names() {
+        assert_eq!(pipe_name_for("Sam", None), r"\\.\pipe\tidepool-engine-Sam");
+        assert_eq!(pipe_name_for("Sam", Some("test")), r"\\.\pipe\tidepool-engine-Sam-test", "a test engine of its own");
+        assert_eq!(pipe_name_for("Sam", Some("")), r"\\.\pipe\tidepool-engine-Sam");
+        assert_eq!(pipe_name_for("Sam O'Neil", Some(r"..\x")), r"\\.\pipe\tidepool-engine-SamONeil-x", "nothing that leaves the name");
+    }
 
     #[test]
     fn request_wire_format_is_stable() {

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use tidepool_dsp::{eq::default_bands, CompressorParams, EqBand, NoiseGateParams, MAX_EQ_BANDS};
 
 use crate::macros::{MacroButton, MacroId, MAX_MACROS};
+use crate::access::{same_path, ApiAccess, ApiApp, MAX_APPS};
 use crate::midi::{MidiMapId, MidiMapping, MAX_MAPPINGS};
 use crate::features::{Feature, Features};
 use crate::profiles::{AutoSwitch, ProfileId, Profiles};
@@ -759,6 +760,9 @@ pub struct MixerConfig {
     /// Saved setups and which one is active (Settings → Profiles). Every
     /// profile shares this list.
     pub profiles: Profiles,
+    /// Apps the user has answered about, and what each may do (Settings →
+    /// Other apps). Every profile shares this list.
+    pub api_apps: Vec<ApiApp>,
     /// Next id handed out to a new strip, bus or cable. Shared counter so
     /// ids are unique across all kinds.
     pub next_id: u32,
@@ -907,6 +911,11 @@ pub enum Command {
     SetDefaultsPermission { permission: Permission },
     /// Whether Tidepool may change which device individual apps use.
     SetAppDevicesPermission { permission: Permission },
+    /// What an app (by its program file) may do through the local API;
+    /// `name` is what it calls itself. Only Tidepool's window can send this.
+    SetApiAccess { path: String, name: Option<String>, access: ApiAccess },
+    /// Forget an app: it's asked about again next time it connects.
+    ForgetApiApp { path: String },
     /// usbip-win2 receive mode for all cables (re-attaches them).
     SetUsbipReceive { mode: UsbipReceive },
     /// Pre/post-fader and channel mode of an existing route.
@@ -1029,6 +1038,7 @@ impl MixerConfig {
             plugin_folders: Vec::new(),
             macros: Vec::new(),
             midi: Vec::new(),
+            api_apps: Vec::new(),
             vban: VbanSettings::default(),
             features: Features::default(),
             profiles: Profiles::default(),
@@ -1216,6 +1226,7 @@ impl MixerConfig {
         self.fit_cable_channels();
         self.profiles.sanitize();
         crate::midi::sanitize(&mut self.midi);
+        crate::access::sanitize(&mut self.api_apps);
         self.sanitize_effects();
         self.sanitize_presets();
         let targets: Vec<Target> = self.strips.iter().map(|s| Target::Strip(s.id)).chain(self.buses.iter().map(|b| Target::Bus(b.id))).collect();
@@ -1818,6 +1829,45 @@ impl MixerConfig {
                     return Err(format!("{} on {} already does something else", mapping.control.label(), mapping.device));
                 }
                 self.midi[at] = mapping;
+            }
+            SetApiAccess { path, name, access } => {
+                let path = path.trim();
+                if path.is_empty() || path.chars().count() > 1024 {
+                    return Err("an app is known by its program file's path".into());
+                }
+                if let ApiAccess::Channels { targets } = &access {
+                    if targets.is_empty() {
+                        return Err("pick the channels this app may change".into());
+                    }
+                    for t in targets {
+                        match t {
+                            Target::Strip(id) => self.strip(*id).map(|_| ()).ok_or_else(|| format!("no strip {id}"))?,
+                            Target::Bus(id) => self.bus(*id).map(|_| ()).ok_or_else(|| format!("no bus {id}"))?,
+                        }
+                    }
+                }
+                let name = name.map(|n| n.trim().chars().take(64).collect::<String>()).filter(|n| !n.is_empty());
+                match self.api_apps.iter_mut().find(|a| same_path(&a.path, path)) {
+                    Some(a) => {
+                        a.access = access;
+                        if let Some(n) = name {
+                            a.name = n;
+                        }
+                    }
+                    None => {
+                        if self.api_apps.len() >= MAX_APPS {
+                            return Err(format!("at most {MAX_APPS} apps; forget one first"));
+                        }
+                        self.api_apps.push(ApiApp { path: path.to_string(), name: name.unwrap_or_default(), access });
+                    }
+                }
+            }
+            ForgetApiApp { path } => {
+                let before = self.api_apps.len();
+                self.api_apps.retain(|a| !same_path(&a.path, path.trim()));
+                if self.api_apps.len() == before {
+                    return Err("that app isn't in the list".into());
+                }
             }
             RemoveMidiMapping { id } => {
                 let before = self.midi.len();

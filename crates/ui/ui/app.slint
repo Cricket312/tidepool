@@ -4,12 +4,12 @@ import { Store } from "store.slint";
 import { MixerPage } from "mixer.slint";
 import { InspectorPanel } from "inspector.slint";
 import { AppsPage, AudioPage, DiagnosticsPage, RecordPage, MacrosPage } from "pages.slint";
-import { SettingsPage, Appearance, Features, Profiles, ProfileRow, BackupRow, Midi, MidiRow } from "settings.slint";
+import { SettingsPage, Appearance, Features, Profiles, ProfileRow, BackupRow, Midi, MidiRow, ApiApps, ApiAppRow } from "settings.slint";
 import { RoutingPage } from "routing.slint";
 import { Layout } from "layout.slint";
 import { CompactMixer, MixerRows, MinimalView, ModeSwitch, MinimalSize } from "modes.slint";
 
-export { Theme, Store, Appearance, Layout, Features, Profiles, ProfileRow, BackupRow, Midi, MidiRow }
+export { Theme, Store, Appearance, Layout, Features, Profiles, ProfileRow, BackupRow, Midi, MidiRow, ApiApps, ApiAppRow }
 
 // The sidebar's pages: icon and name by page number.
 global Nav {
@@ -234,6 +234,41 @@ export component AppWindow inherits Window {
                     VerticalLayout { alignment: center; PrimaryButton { label: "Allow"; clicked => { Store.permission-answer(1); } } }
                     VerticalLayout { alignment: center; GhostButton { label: "Not now"; clicked => { Store.permission-answer(0); } } }
                     VerticalLayout { alignment: center; GhostButton { label: "Don't ask again"; clicked => { Store.permission-answer(2); } } }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+            }
+
+            // An app wants to use the local API (Settings → Other apps).
+            if ApiApps.ask-path != "" : Rectangle {
+                background: Theme.accent-soft;
+                HorizontalLayout {
+                    padding: Theme.s3;
+                    padding-left: Theme.s5;
+                    padding-right: Theme.s4;
+                    spacing: Theme.s2;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: ApiApps.ask-name + " wants to use Tidepool" + (ApiApps.ask-more > 0 ? "  ·  " + ApiApps.ask-more + " more waiting" : "");
+                            color: Theme.text;
+                            font-size: Theme.f-md;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: ApiApps.ask-path + ". Full control can change anything in the mix; you can change your answer in Settings → Other apps.";
+                            color: Theme.text-2;
+                            font-size: Theme.f-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout { alignment: center; PrimaryButton { label: "Full control"; clicked => { ApiApps.answer(1); } } }
+                    if ApiApps.ask-channel != "" : VerticalLayout { alignment: center; GhostButton { label: "Only " + ApiApps.ask-channel; clicked => { ApiApps.answer(2); } } }
+                    VerticalLayout { alignment: center; GhostButton { label: "Watch only"; clicked => { ApiApps.answer(3); } } }
+                    VerticalLayout { alignment: center; GhostButton { label: "Block"; clicked => { ApiApps.answer(4); } } }
+                    VerticalLayout { alignment: center; GhostButton { label: "Not now"; clicked => { ApiApps.answer(0); } } }
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
             }
