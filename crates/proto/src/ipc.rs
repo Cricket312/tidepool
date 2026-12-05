@@ -115,6 +115,10 @@ pub enum Request {
     /// control moved comes back to this client as `midi_learned` (then
     /// learning stops). Off: stop waiting.
     MidiLearn { on: bool },
+    /// Names and states in brief (answered with `summary`).
+    GetSummary,
+    /// On: a `summary` now and whenever something in it changes. Off: stop.
+    SubscribeSummary { on: bool },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -156,6 +160,8 @@ pub enum Event {
     Access { access: Option<crate::access::ApiAccess> },
     /// To Tidepool's window: apps waiting for the user's answer.
     ApiRequests { apps: Vec<crate::access::ApiRequest> },
+    /// Names and states in brief (`get_summary`, `subscribe_summary`).
+    Summary(crate::summary::Summary),
     Error { message: String },
     /// Ask a connected window to show itself (tray "Open mixer").
     Activate,

@@ -37,13 +37,13 @@ fn channel_list(cfg: &MixerConfig) -> Vec<(String, Target)> {
         .collect()
 }
 
-/// "Aqua Glass (aquaglass.exe)", or the file name alone.
+/// "Aqua Glass · aquaglass.exe", or the file name alone.
 fn shown_name(name: &str, path: &str) -> String {
     let file = file_name(path);
     if name.is_empty() || name.eq_ignore_ascii_case(file) {
         file.to_string()
     } else {
-        format!("{name} ({file})")
+        format!("{name} · {file}")
     }
 }
 
@@ -195,7 +195,7 @@ mod tests {
         let mut cfg = MixerConfig::default_layout();
         let path = "C:\\Apps\\Aqua Glass\\AquaGlass.exe";
         assert_eq!(shown_name("", path), "AquaGlass.exe");
-        assert_eq!(shown_name("Aqua Glass", path), "Aqua Glass (AquaGlass.exe)");
+        assert_eq!(shown_name("Aqua Glass", path), "Aqua Glass · AquaGlass.exe");
         assert_eq!(shown_name("aquaglass.EXE", path), "AquaGlass.exe", "no need to say it twice");
         let list = channel_list(&cfg);
         assert_eq!(list.len(), cfg.strips.len() + cfg.buses.len());

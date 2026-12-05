@@ -68,6 +68,8 @@ This keeps programs that have no business with the mix from changing it. It isn'
 | `restart_audio` | | `state` after the streams reopen |
 | `list_midi` | | `midi {inputs, outputs, learning}`: the MIDI controllers Windows lists, each `{name, open?, error?}` (`open`: Tidepool has it open; `error`: why it couldn't, e.g. "another app is using it"). Synthesizers aren't listed as outputs |
 | `midi_learn` | `on` | on: every controller is opened, and the next control moved comes back to this client as `midi_learned {device, control, value}` (a key let go doesn't count); learning then stops. Each change is a `midi` broadcast with `learning`. `error` while MIDI is switched off |
+| `get_summary` | | `summary`: names and states in brief (below) |
+| `subscribe_summary` | `on` | a `summary` now and whenever something in it changes (a fader, a mute, a macro button's light, the active profile, recording...); nothing is sent while nothing changes |
 | `shutdown` | | engine exits (saves config first) |
 
 ## Commands (`command.cmd`)
@@ -168,7 +170,7 @@ Status additions:
 
 Devices that belong to a cable carry `"cable": <id>`.
 
-`access {access}` (to an app: what it may do; `null` while the user is asked), `api_requests {apps: [{path, name}]}` (to the window: apps waiting for an answer).
+`summary {inputs, outputs, macros, profiles, profile?, recording}` (`get_summary`, `subscribe_summary`: inputs and outputs `{id, name, color, db, mute, solo?}` in display order, macro buttons `{id, name, color, kind: "push"|"toggle"|"hold", lit}`, profiles `{id, name}` and the active one), `access {access}` (to an app: what it may do; `null` while the user is asked), `api_requests {apps: [{path, name}]}` (to the window: apps waiting for an answer).
 
 Clients should ignore events they don't recognise; new ones are added without a protocol bump. Match meters to strips by `id`, not by position: the engine's order can differ from the display order after a reorder.
 
@@ -184,6 +186,38 @@ tidepool-engine --send '{"op":"command","command":{"cmd":"set_route","strip":3,"
 tidepool-engine --send '{"op":"command","command":{"cmd":"set_eq_band","target":{"kind":"strip","id":3},"index":1,"band":{"enabled":true,"kind":"peak","freq":1000,"gain_db":6,"q":1}}}'
 ```
 
-## Planned for integrations (Phase 7)
-- Aqua Glass PCM over shared memory (a dedicated, driver-free channel).
-- Name-based addressing (e.g. `"strip":"Microphone"`) for simple clients.
+## Rust client library
+
+`crates/client` (`tidepool-client`, a path dependency: `tidepool-client = { path = "…/crates/client" }`) wraps the pipe:
+- `Client::connect("My app")` connects, says hello with that name (what the user sees when Tidepool asks about the app) and returns once the engine has said what the app may do (`client.access()`: `None` while the user is asked). It fails with the engine's reason when the app is blocked or other apps are switched off.
+- `send(&Request)`, `command(Command)`; events arrive on a thread of their own and wait in a queue: `recv_timeout`, `try_recv`, `events()` (the receiver), `wait_for(timeout, pick)`. Events this version doesn't know are skipped.
+- `Mirror` keeps a copy of the config, status, devices, latest summary and access: feed it every event (`update` returns true when a change was missed, so send `get_state`), then look channels up by name (`strip_named`, `bus_named`, `target_named`).
+
+Two examples (`cargo run -p tidepool-client --example …`): `summary` prints names, states and levels as they change, as a macro pad's display would; `own_channel -12 [name]` sets its channel's level and switches its EQ on, as Aqua Glass would.
+
+## Macro pad
+
+The macro pad's companion program on the PC is the client (the engine listens only on this PC; the pad talks to its companion). Give it full control when Tidepool asks. What it needs, and how:
+
+| Need | How |
+|---|---|
+| Names and states | `subscribe_summary`: inputs, outputs, macro buttons (lit or not), profiles and the active one, recording |
+| Live levels | `subscribe_meters {hz}` (`peak` is linear: dB = 20·log10; match entries to channels by `id`) |
+| Microphone, master and per-input volume, mutes | `set_fader`, `set_bus_fader` (dB, −80 off), `set_mute`, `set_bus_mute`; for a rotary encoder, add its steps to the `db` the summary shows |
+| Windows per-app volume | `list_sessions`, `set_session_volume`, `set_session_mute` |
+| Routing | `set_route {strip, bus, on}` |
+| Output device | `list_devices`, then `set_bus_output {bus, output: {"type":"device","device_id":…}}` |
+| Effects | `set_effect_enabled`, `set_chain_bypass` |
+| Profiles | `load_profile {profile}` |
+| Recording | `start_recording`, `stop_recording` |
+| Keys | `press_macro {id, down}` on key down and up: a hold button works as push-to-talk, others run on down |
+
+## Aqua Glass
+
+Aqua Glass controls its own channel, and nothing else:
+1. Give it an input: source `{"type":"app","process":"AquaGlass"}` (its program name without ".exe"), or a cable it plays into.
+2. When it first connects, Tidepool's question offers "Only <that input>" (an input that plays the app is found by its source); otherwise pick "Its own channel" in Settings → Other apps.
+3. Aqua Glass reads its channel from `access.targets` and sends `set_fader`, `set_mute`, `set_eq_band`, `add_effect`, `set_effect_param`, `set_route` and the like for it; anything else is refused. Its EQ changes nothing else in the mix.
+
+## Planned
+- Aqua Glass PCM over shared memory (a dedicated, driver-free channel), if a cable or app capture ever falls short.

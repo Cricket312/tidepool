@@ -864,8 +864,8 @@ impl App {
             Event::Midi { inputs, learning, .. } => self.on_midi_ports(inputs, learning),
             Event::MidiLearned { device, control, .. } => self.on_midi_learned(device, control),
             Event::ApiRequests { apps } => self.on_api_requests(apps),
-            // For other apps: what they may do.
-            Event::Access { .. } => {}
+            // For other apps: what they may do, and the brief view.
+            Event::Access { .. } | Event::Summary(_) => {}
             // The window has the factory presets built in.
             Event::FactoryPresets { .. } => {}
             Event::Error { message } => {

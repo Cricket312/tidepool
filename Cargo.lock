@@ -4229,6 +4229,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidepool-client"
+version = "0.1.0"
+dependencies = [
+ "tidepool-proto",
+]
+
+[[package]]
 name = "tidepool-dsp"
 version = "0.1.0"
 dependencies = [

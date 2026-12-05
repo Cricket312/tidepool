@@ -1,0 +1,10 @@
+[package]
+name = "tidepool-client"
+description = "A client for Tidepool's local API, for apps such as a macro pad companion or a music player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tidepool-proto = { path = "../proto" }

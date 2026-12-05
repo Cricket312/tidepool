@@ -27,6 +27,7 @@ use crate::midi::MidiHub;
 use tidepool_proto::midi::{encode, ControlMode, MidiControl, MidiEffect, MidiMapId, MidiMapping};
 use tidepool_proto::features::{Feature, FeatureCost};
 use tidepool_proto::access::{self, file_name, same_path, ApiAccess, ApiRequest};
+use tidepool_proto::summary::Summary;
 use tidepool_proto::ipc::ProfileStatus;
 use tidepool_proto::profiles::{ProfileFile, ProfileId};
 
@@ -93,6 +94,8 @@ struct Client {
     /// Its program file.
     program: Option<String>,
     access: Access,
+    /// It asked for summaries (`subscribe_summary`): the last one sent.
+    summary: Option<Option<Summary>>,
     tx: SyncSender<Event>,
     meter_interval: Option<Duration>,
     last_meter: Instant,
@@ -418,6 +421,7 @@ impl Server {
                 if !now.watches() {
                     c.meter_interval = None;
                     c.pending = None;
+                    c.summary = None;
                 }
                 changed.push((*id, now, c.program.clone()));
             }
@@ -448,6 +452,30 @@ impl Server {
         self.asking.retain(|r| !apps.iter().any(|a| same_path(&a.path, &r.path)));
         if self.asking.len() != before {
             self.broadcast_requests();
+        }
+    }
+
+    /// Names and states in brief, for small controllers.
+    fn summary(&self) -> Summary {
+        let rec = self.recording_active();
+        let config = &self.config;
+        let lit = |id: MacroId| config.macros.iter().find(|m| m.id == id).is_some_and(|m| if m.hold { self.held.contains_key(&id) } else { m.is_on(config, rec) });
+        Summary::of(config, lit, rec)
+    }
+
+    /// Send a summary to each subscriber whose last one differs.
+    fn push_summaries(&mut self) {
+        if !self.clients.values().any(|c| c.summary.is_some()) {
+            return;
+        }
+        let s = self.summary();
+        for c in self.clients.values_mut().filter(|c| c.access.watches()) {
+            if let Some(last) = &mut c.summary {
+                if last.as_ref() != Some(&s) {
+                    let _ = c.tx.try_send(Event::Summary(s.clone()));
+                    *last = Some(s.clone());
+                }
+            }
         }
     }
 
@@ -1447,6 +1475,16 @@ impl Server {
                     self.broadcast_midi();
                 }
             }
+            Request::GetSummary => {
+                let s = self.summary();
+                self.reply(id, Event::Summary(s));
+            }
+            Request::SubscribeSummary { on } => {
+                if let Some(c) = self.clients.get_mut(&id) {
+                    // None inside: nothing sent yet, so the next look sends one.
+                    c.summary = on.then_some(None);
+                }
+            }
             Request::PressMacro { id: macro_id, down } => {
                 if let Err(message) = self.macro_key(macro_id, Holder::Client(id), down) {
                     self.reply(id, Event::Error { message });
@@ -2012,6 +2050,7 @@ impl Server {
                             own,
                             access: if own { Access::Own } else { self.access_for(program.as_deref()) },
                             program,
+                            summary: None,
                             tx,
                             meter_interval: None,
                             last_meter: Instant::now(),
@@ -2056,6 +2095,7 @@ impl Server {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             self.tick();
+            self.push_summaries();
         }
 
         // Tell windows this is deliberate so they close instead of

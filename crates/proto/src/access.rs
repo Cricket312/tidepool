@@ -84,7 +84,9 @@ pub fn need_of(req: &Request) -> Need {
         | Request::ListSessions
         | Request::GetStats
         | Request::ListFactoryPresets
-        | Request::ListPlugins => Need::Watch,
+        | Request::ListPlugins
+        | Request::GetSummary
+        | Request::SubscribeSummary { .. } => Need::Watch,
         Request::Command { command } => need_of_command(command),
         Request::SetProfileUi { .. } => Need::Window,
         Request::SetSessionVolume { .. }

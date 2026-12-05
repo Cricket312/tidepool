@@ -4,6 +4,7 @@ members = [
     "crates/dsp",
     "crates/asio",
     "crates/asio-virtual",
+    "crates/client",
     "crates/plugipc",
     "crates/plughost",
     "crates/proto",
