@@ -57,6 +57,8 @@ struct App {
     strip_meters: Rc<VecModel<MeterData>>,
     buses: Rc<VecModel<BusData>>,
     bus_meters: Rc<VecModel<MeterData>>,
+    /// Each output's limiter acting (the Limit chip lights).
+    bus_limiting: Rc<VecModel<bool>>,
     balls: HashMap<(u8, u32), Ballistics>,
     selected: Option<Target>,
     band: usize,
@@ -225,6 +227,7 @@ impl App {
         }
         if self.bus_meters.row_count() != cfg.buses.len() {
             self.bus_meters.set_vec(vec![MeterData::default(); cfg.buses.len()]);
+            self.bus_limiting.set_vec(vec![false; cfg.buses.len()]);
         }
         // Drop the selection if its strip/bus vanished.
         if let Some(t) = self.selected {
@@ -822,24 +825,32 @@ impl App {
                     Some(c) => (c.strips.iter().map(|s| s.id).collect(), c.buses.iter().map(|b| b.id).collect()),
                     None => return,
                 };
+                // Only meters that changed: an unchanged one isn't redrawn.
                 for m in frame.strips.iter() {
                     if let Some(i) = strip_ids.iter().position(|id| *id == m.id) {
                         let d = self.balls.entry((0, m.id)).or_insert_with(Ballistics::new).update(m);
-                        self.strip_meters.set_row_data(i, d);
+                        set_row_if_changed(&self.strip_meters, i, d);
                     }
                 }
                 for m in frame.buses.iter() {
                     if let Some(i) = bus_ids.iter().position(|id| *id == m.id) {
                         let d = self.balls.entry((1, m.id)).or_insert_with(Ballistics::new).update(m);
-                        self.bus_meters.set_row_data(i, d);
+                        set_row_if_changed(&self.bus_meters, i, d);
+                        set_row_if_changed(&self.bus_limiting, i, m.gr_db < -0.5);
                     }
                 }
                 if let (Some(Target::Strip(id)), Some(ui)) = (self.selected, self.ui()) {
                     if let Some(m) = frame.strip(id) {
                         let store = ui.global::<Store>();
-                        store.set_gate_open(m.gate_open);
-                        store.set_comp_gr((-m.gr_db / 24.0).clamp(0.0, 1.0));
-                        store.set_comp_gr_text(format!("{:.1} dB", m.gr_db).into());
+                        let gr = (m.gr_db * 10.0).round() / 10.0;
+                        if store.get_gate_open() != m.gate_open {
+                            store.set_gate_open(m.gate_open);
+                        }
+                        let bar = (-gr / 24.0).clamp(0.0, 1.0);
+                        if store.get_comp_gr() != bar {
+                            store.set_comp_gr(bar);
+                            store.set_comp_gr_text(format!("{gr:.1} dB").into());
+                        }
                     }
                 }
             }
@@ -1029,6 +1040,13 @@ impl App {
 }
 
 /// Update a VecModel in place: same length → only changed rows; otherwise replace.
+/// Set one row only if it differs (setting it redraws it even when equal).
+fn set_row_if_changed<T: Clone + PartialEq + 'static>(model: &VecModel<T>, i: usize, item: T) {
+    if model.row_data(i).as_ref() != Some(&item) {
+        model.set_row_data(i, item);
+    }
+}
+
 fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: Vec<T>) {
     if model.row_count() == items.len() {
         for (i, it) in items.into_iter().enumerate() {
@@ -1070,10 +1088,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let strip_meters = Rc::new(VecModel::<MeterData>::default());
     let buses = Rc::new(VecModel::<BusData>::default());
     let bus_meters = Rc::new(VecModel::<MeterData>::default());
+    let bus_limiting = Rc::new(VecModel::<bool>::default());
     store.set_strips(strips.clone().into());
     store.set_strip_meters(strip_meters.clone().into());
     store.set_buses(buses.clone().into());
     store.set_bus_meters(bus_meters.clone().into());
+    store.set_bus_limiting(bus_limiting.clone().into());
     store.set_channel_colors(ModelRc::new(VecModel::from(
         tidepool_proto::model::CHANNEL_COLORS.iter().map(|c| view::color(c)).collect::<Vec<_>>(),
     )));
@@ -1131,6 +1151,7 @@ fn main() -> Result<(), slint::PlatformError> {
             strip_meters,
             buses,
             bus_meters,
+            bus_limiting,
             balls: HashMap::new(),
             selected: None,
             band: 0,

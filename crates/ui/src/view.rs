@@ -225,17 +225,25 @@ impl Ballistics {
             self.clip_until = Some(now + std::time::Duration::from_secs(2));
         }
         MeterData {
-            peak_l: self.peak[0],
-            peak_r: self.peak[1],
-            rms_l: rms[0],
-            rms_r: rms[1],
-            hold_l: self.hold[0],
-            hold_r: self.hold[1],
+            peak_l: meter_step(self.peak[0]),
+            peak_r: meter_step(self.peak[1]),
+            rms_l: meter_step(rms[0]),
+            rms_r: meter_step(rms[1]),
+            hold_l: meter_step(self.hold[0]),
+            hold_r: meter_step(self.hold[1]),
             clip: self.clip_until.is_some_and(|t| now < t),
-            gr: m.gr_db,
+            gr: (m.gr_db * 10.0).round() / 10.0,
             gate_open: m.gate_open,
         }
     }
+}
+
+/// A meter position in steps finer than a pixel on any meter (1/1024 of its
+/// height). A silent or steady channel then gives the same data frame after
+/// frame, and the window doesn't redraw it (the readings themselves change
+/// in their last digits every time).
+pub fn meter_step(pos: f32) -> f32 {
+    (pos * 1024.0).round() / 1024.0
 }
 
 // ---------- EQ graph ----------
@@ -384,6 +392,27 @@ mod tests {
     fn meter_scale() {
         assert_eq!(meter_pos(0.0), 0.0);
         assert!((meter_pos(1.0) - 60.0 / 63.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn steady_meters_give_the_same_data() {
+        // A steady tone's readings differ in their last digits every frame
+        // (as the engine sends them); the window must see no change, so it
+        // doesn't redraw. A silent channel settles too.
+        let frame = |peak: f32, rms: f32| ChannelMeter { id: 1, peak: [peak; 2], rms: [rms; 2], clip: false, gr_db: -0.000012, gate_open: true };
+        let mut b = Ballistics::new();
+        let first = b.update(&frame(0.063095, 0.044593));
+        for (p, r) in [(0.063096, 0.044625), (0.063094, 0.044636), (0.063095, 0.044601)] {
+            assert_eq!(b.update(&frame(p, r)), first);
+        }
+        assert_eq!(first.gr, 0.0);
+        // A real change shows.
+        assert_ne!(b.update(&frame(0.2, 0.1)), first);
+        // Silence: the peak falls (changing), then rests at the bottom.
+        let mut s = Ballistics::new();
+        let rest = s.update(&frame(0.0, 0.0));
+        assert_eq!(s.update(&frame(0.0, 0.0)), rest);
+        assert_eq!(rest.peak_l, 0.0);
     }
 }
 

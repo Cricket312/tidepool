@@ -280,7 +280,7 @@ egui redraws the whole UI on any change, which costs CPU whenever meters move.
 
 **Renderer:** Slint's software renderer, not OpenGL. Measured, the OpenGL (femtovg) path used ~232 MB, mostly AMD driver heaps, against ~26 MB for software rendering, and the software renderer also used less CPU because it repaints only changed regions. `--renderer femtovg` stays available.
 
-**Data flow:** a single `Store` global holds all view data and callbacks. Rust keeps the `MixerConfig` mirror, rebuilds view rows when it changes (in place, so drags aren't disturbed), and applies meter ballistics (peak hold, 26 dB/s fall) at the meter rate.
+**Data flow:** a single `Store` global holds all view data and callbacks. Rust keeps the `MixerConfig` mirror, rebuilds view rows when it changes (in place, so drags aren't disturbed), and applies meter ballistics (peak hold, 26 dB/s fall) at the meter rate. Meter positions are rounded to 1/1024 of the meter and a meter row is set only when it changed: setting a model row redraws it even when equal, and the readings differ in their last digits every frame, so without this every meter was redrawn 30 times a second. For the same reason nothing else in a strip or bus reads the meter struct: a binding that reads one field is re-evaluated whenever any field changes, so a value derived from a reading (whether an output's limiter is acting) is a separate model set only when it flips.
 
 **Idle behaviour:** meters are unsubscribed while minimised; sessions and stats are polled only while their page is open.
 

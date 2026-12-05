@@ -184,4 +184,61 @@ Single runs while the PC was busy with other work, so treat them as upper bounds
 | Audio thread, per plugin effect | Two copies of the block (into and out of shared memory) and one event signal per block; it never waits for the plugin |
 | Delay | Two engine periods plus 64 frames: 11.3 ms at a 5 ms period, 21.3 ms at 10 ms, plus the plugin's own. Compensated like any effect's delay |
 | Memory, engine side | About 450 KB per plugin effect for its dry delay line (up to 1 s of plugin latency plus the hand-over), and about 140 KB of shared memory for the two rings |
-| Plugin processes | One per plugin effect; its CPU and memory are the plugin's own plus a small host. Not yet measured with real plugins (none installed on the dev machine): planned for Phase 8's profiling |
+| Plugin processes | One per plugin effect; its CPU and memory are the plugin's own plus a small host. Tidepool's test plugin (a gain): 0.4 % of one core and 7.8 MB per process (Phase 8 profiling). Real plugins add their own cost; none are installed on the dev machine |
+
+## Phase 8 profiling (2026-12-05)
+
+Release build of today's code (Phases 1–7), same machine and method (`tools/measure.ps1`, which now takes `-Ids` to pick processes when two Tidepools run). Controlled workloads ran in a separate test instance (`TIDEPOOL_INSTANCE=test`, its own data folder) whose outputs have no device, so nothing was audible, beside the everyday Tidepool, which was only read from (performance counters).
+
+**Everyday setup** (the dev machine's own mix: microphone, 5 virtual cables, app inputs; window open on the mixer):
+
+| Process | CPU | RAM | GPU | Threads |
+|---|---|---|---|---|
+| Engine | 0.24 % of total (3.8 % of one core) | 22.3 MB working set / 8.3 MB private | 0 % | 27 |
+| Window | 0.30 % of total (4.7 % of one core) | 28.7 MB / 9.1 MB | 0 % | 7 |
+
+The cables account for most of the engine's share (two cost 3.1 % of one core in Phase 1).
+
+**Heavy mix**: 16 tone inputs, each with gate, EQ and compressor (two also with voice noise suppression), 8 outputs with EQ and limiter, 64 routes, no output devices.
+
+| Measure | Result |
+|---|---|
+| Engine | 0.18 % of total (2.9 % of one core), 23 MB working set / 8.7 MB private |
+| DSP per block | 299 µs average, 705 µs worst (2.8 % of the real-time budget); no underruns or glitches |
+| With the window open, minimised or closed | The engine's share doesn't change (2.7–3.0 % of one core): meter frames are cheap to make |
+
+**Window by mode**, same mix, 30 Hz meters. "Before" is the build at the start of Phase 8 with steady tones; "after" is with the two fixes below. "Every meter moving" uses 10–17 Hz tones, whose peaks change every frame as music's do.
+
+| Mode | Before | After, steady tones | After, every meter moving | RAM |
+|---|---|---|---|---|
+| Standard | 7.2 % of one core | 0.4 % with the outputs muted; 7.9 % with all 8 outputs moving (each sums four tones, which beat), measured before the Limit chip fix | 8.7 % | 31 MB |
+| Compact | 3.8 % | 3.9 % | 4.9 % | 26 MB |
+| Vertical | 5.0 % | 1.3 % | 5.3 % | 30 MB |
+| Minimal, performance mode, minimised | ≈ 0 % | ≈ 0 % | ≈ 0 % | 24–31 MB |
+
+Findings and fixes:
+- **Meters redrew when nothing changed.** Every meter frame rewrote every meter row, and the readings differ in their last digits every time, so each frame redrew all meters even for silent or steady channels. Meter positions are now rounded to 1/1024 of the meter (finer than a pixel) and a row is set only when it changed. A silent channel now costs nothing to draw.
+- **The output's Limit chip was re-evaluated on every meter frame.** Its colour (orange while limiting) was read from the meter, and the chip animates its colour, so every frame re-evaluated it. "Limiting" is now a flag of its own, set only when it changes. One moving output meter: 4.9 % → 3.9 % of one core.
+- **Still to do (step 2):** a frame where many meters move repaints most of the mixer: the changed areas merge into one band across the window. A full repaint of the window costs 1.5 ms at 2 × 1 channels, 2.75 ms at 16 × 8 and 3.7 ms at 32 × 16, measured with Slint drawing flat out. And one visible moving meter costs about 3.5 % of one core (1.2 ms a frame) although it repaints only a 16-pixel-wide strip: most of a frame's cost doesn't depend on what changed.
+- In standard mode at 1360 px wide, the 9 outputs of this mix squeeze the inputs into a sliver (one input partly visible), so most input meters were out of view in these runs; a moving input meter there cost about 1 %. The layout itself is for the design review (step 5).
+- In performance and minimal modes, and minimised, the window asks for no meters and costs ≈ 0 %.
+
+**Optional parts at work, then switched off** (spec §24 #24). The heavy mix plus Tidepool's test VST3 plugin on two inputs (two plugin processes), a 4-track recording, a VBAN stream out to 127.0.0.1 and back in, and a level trigger:
+
+| | CPU (one core) | RAM (working set) | Threads | Processes |
+|---|---|---|---|---|
+| At work | 5.8 % (engine 5.0 %, plugins 0.4 % each) | 46.6 MB (engine 31.0, plugins 7.8 each) | 14 + 3 + 3 | 3 |
+| Switched off (Settings → Features) | 3.1 % | 25.5 MB | 6–8 | 1 |
+
+Switching them off cut CPU by 46 % and memory by 45 %. Three on/off cycles returned to the same memory each time (10.9–11.2 MB private, 279 handles), so nothing leaks.
+
+**Against the targets:**
+
+| Target | Result |
+|---|---|
+| Background engine RAM 20–50 MB | 20–23 MB (heavy mix), 31 MB with plugins, VBAN and recording at work ✅ |
+| Compact interface + engine 35–70 MB | 26 + 20 = 46 MB ✅ |
+| Idle CPU < 0.5 % | Everyday engine 0.24 % of total ✅ |
+| Basic mixing CPU < 2 % | Heavy mix 0.18 % engine + 0.54 % window (every meter moving) = 0.72 % of total ✅ |
+| Minimal GPU use | 0 % in every case ✅ |
+| No rendering when minimised | ≈ 0 % ✅ |

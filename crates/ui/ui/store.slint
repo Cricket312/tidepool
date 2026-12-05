@@ -273,6 +273,9 @@ export global Store {
     in property <[MeterData]> strip-meters;
     in property <[BusData]> buses;
     in property <[MeterData]> bus-meters;
+    // Whether each output's limiter is acting, apart from its meter so the
+    // Limit chip isn't re-evaluated on every meter frame.
+    in property <[bool]> bus-limiting;
     in property <int> selected-kind;   // 0 none, 1 strip, 2 bus
     in property <int> selected-id: -1;
     callback select(int, int);

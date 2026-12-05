@@ -165,6 +165,7 @@ component StripView inherits Rectangle {
 component BusView inherits Rectangle {
     in property <BusData> data;
     in property <MeterData> meter;
+    in property <bool> limiting;
     in property <bool> selected;
     in property <int> index;
     in property <int> count;
@@ -222,7 +223,7 @@ component BusView inherits Rectangle {
             Chip {
                 label: "Limit";
                 on: root.data.limiter;
-                on-color: root.meter.gr < -0.5 ? Theme.warn : Theme.accent;
+                on-color: root.limiting ? Theme.warn : Theme.accent;
                 horizontal-stretch: 1;
                 font-size: Theme.f-xs;
                 clicked => { Store.bus-toggle(root.data.id, "limiter"); }
@@ -328,6 +329,7 @@ export component MixerPage inherits Rectangle {
                         index: i;
                         count: Store.buses.length;
                         meter: Store.bus-meters[i];
+                        limiting: Store.bus-limiting[i];
                         selected: Store.selected-kind == 2 && Store.selected-id == b.id;
                     }
                     AddTile { clicked => { Store.add-bus(); } }
