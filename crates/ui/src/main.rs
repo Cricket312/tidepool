@@ -122,6 +122,7 @@ const PAGE_AUDIO: i32 = 3;
 pub(crate) const PAGE_DIAGNOSTICS: i32 = 4;
 pub(crate) const PAGE_SETTINGS: i32 = 5;
 pub(crate) const PAGE_RECORD: i32 = 6;
+const PAGE_MACROS: i32 = 7;
 const METER_RATES: [u32; 3] = [15, 30, 60];
 
 enum StripSourceChoice {
@@ -802,6 +803,9 @@ impl App {
             }
             Event::Meters(frame) => {
                 self.fx_meters = frame.effects.iter().map(|m| (m.id, m.clone())).collect();
+                if self.page == PAGE_MACROS {
+                    self.macro_meter(&frame);
+                }
                 if self.page == 0 && self.ui().is_some_and(|ui| ui.global::<Store>().get_insp_tab() == 3) {
                     self.refresh_fx_meters();
                 }

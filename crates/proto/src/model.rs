@@ -1702,7 +1702,7 @@ impl MixerConfig {
                 }
                 let name = name.map(|n| n.trim().chars().take(32).collect::<String>()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Button {}", self.macros.len() + 1));
                 let id = self.alloc_id();
-                self.macros.push(MacroButton { id, name, color: String::new(), actions: Vec::new(), off_actions: Vec::new(), hotkey: None });
+                self.macros.push(MacroButton { id, name, color: String::new(), actions: Vec::new(), off_actions: Vec::new(), hotkey: None, hold: false, trigger: None });
             }
             SetMacro { button } => {
                 button.check()?;

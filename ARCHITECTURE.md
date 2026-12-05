@@ -209,6 +209,12 @@ The window keeps its layout with each profile: when its layout changes it sends 
 
 Backups (`backups/<date time>.json`): the config and every profile file in one, written by the engine once a day, before a profile is deleted or a backup restored, and by hand; the newest 20 are kept. A restore keeps the cables and permissions as they are now, so restoring an old backup never gives back a permission since taken away.
 
+## Macro automation
+
+Pressing a button (`run_macro`, a hotkey, a click) starts a `Run` (`engined::automation`): its actions run on the control loop up to the first wait, and the rest is kept with the time it's due; `next_wake` includes that time, so the loop sleeps until then. Pressing a button whose run is still waiting drops the rest. A hold button keeps a set of holders (an app or window by its connection, the hotkey, the level trigger): its actions run when the first one holds it and its `off_actions` when the last one lets go, stopping its press run if that's still waiting. A connection that closes lets go of what it held. Windows sends no message when a hotkey's key is let go, so after `WM_HOTKEY` the tray thread looks at that key (`GetAsyncKeyState`) every 20 ms until it's up, then reports `HotkeyUp`; re-registering the hotkeys forgets the keys held and the engine lets go of their buttons.
+
+Level triggers read the same meter frame the window gets: while any button has a trigger (and the feature is on), the control loop takes a frame at least every 20 ms (merged into the windows' frames as before, so their peaks aren't lost) and steps each trigger's `TriggerWatch` with the peak of its input or output: over the threshold it holds the button (a push or toggle button is pressed), and it lets go once the level has stayed under for the release time. Presses from a level don't stop a running sequence and aren't logged. A profile switch forgets held buttons and watches (they belong to the setup before); a sequence that switched profile carries on.
+
 ## Device changes and recovery
 
 An `IMMNotificationClient` forwards plug, unplug and default-change events. The engine rebuilds when the Windows default changes and a strip or bus follows it, or when a previously failed stream's device might be back. A stream failure schedules one retry after 2 s, with a retry budget of 3 that resets on every device notification. This way an absent USB mic doesn't cause periodic glitches on the other devices.

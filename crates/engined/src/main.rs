@@ -34,6 +34,7 @@ mod log;
 mod measure;
 mod plugins;
 mod procstats;
+mod automation;
 mod profiles;
 mod server;
 mod tray;

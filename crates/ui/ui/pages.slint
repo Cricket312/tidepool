@@ -633,7 +633,7 @@ export component MacrosPage inherits VerticalLayout {
     spacing: Theme.s4;
     PageHeader {
         title: "Macros";
-        subtitle: "Buttons that do several things at once: mute the microphone, switch routes, bypass effects, start recording. Give one a hotkey to press it from any app.";
+        subtitle: "Buttons that do several things at once: mute the microphone, switch routes or devices, bypass effects, start recording, one after another with waits between. Give one a hotkey to press it from any app, make it a hold button for push-to-talk, or let a level press it.";
     }
     HorizontalLayout {
         spacing: Theme.s2;
@@ -678,8 +678,18 @@ export component MacrosPage inherits VerticalLayout {
                         clicked => {
                             if Store.macro-editing {
                                 Store.macro-select(t.id);
-                            } else {
+                            } else if !t.hold {
                                 Store.macro-press(t.id);
+                            }
+                        }
+                        // A hold button: held while the mouse button is down.
+                        pointer-event(e) => {
+                            if t.hold && !Store.macro-editing {
+                                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                    Store.macro-hold(t.id, true);
+                                } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) || e.kind == PointerEventKind.cancel {
+                                    Store.macro-hold(t.id, false);
+                                }
                             }
                         }
                     }
@@ -697,7 +707,11 @@ export component MacrosPage inherits VerticalLayout {
                         }
                         HorizontalLayout {
                             spacing: 6px;
-                            Text { text: t.toggle ? (t.lit ? "On" : "Off") : "Push"; color: t.lit ? Theme.on-accent : Theme.text-3; font-size: Theme.f-xs; }
+                            Text {
+                                text: t.running ? "Running…" : t.hold ? (t.lit ? "Held" : "Hold") : t.toggle ? (t.lit ? "On" : "Off") : "Push";
+                                color: t.lit ? Theme.on-accent : t.running ? Theme.accent : Theme.text-3;
+                                font-size: Theme.f-xs;
+                            }
                             Rectangle { horizontal-stretch: 1; }
                             Text { text: t.hotkey; color: t.problem != "" ? Theme.warn : t.lit ? Theme.on-accent : Theme.text-2; font-size: Theme.f-xs; overflow: elide; }
                         }
@@ -739,15 +753,13 @@ export component MacrosPage inherits VerticalLayout {
                         VerticalLayout {
                             horizontal-stretch: 1;
                             spacing: 2px;
-                            Text { text: "Toggle"; color: Theme.text; font-size: Theme.f-md; }
-                            Text {
-                                text: "Stays lit while its actions are in effect (also when you change them elsewhere); pressing it again undoes them.";
-                                color: Theme.text-3;
-                                font-size: Theme.f-xs;
-                                wrap: word-wrap;
-                            }
+                            Text { text: "Kind of button"; color: Theme.text; font-size: Theme.f-md; }
+                            Text { text: Store.macro-mode-text; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
                         }
-                        VerticalLayout { alignment: center; Switch { on: Store.macro-toggle; toggled => { Store.macro-toggle-flip(); } } }
+                        VerticalLayout {
+                            alignment: center;
+                            Dropdown { width: 130px; items: ["Push", "Toggle", "Hold"]; current: Store.macro-mode; selected(i) => { Store.macro-mode-set(i); } }
+                        }
                     }
                     HorizontalLayout {
                         spacing: Theme.s2;
@@ -806,6 +818,7 @@ export component MacrosPage inherits VerticalLayout {
                             GhostButton { label: "Remove"; min-width: 64px; height: 26px; clicked => { Store.macro-action-remove(i); } }
                         }
                     }
+                    if Store.macro-off-text != "" : Text { text: Store.macro-off-text; color: Theme.text-2; font-size: Theme.f-sm; wrap: word-wrap; }
                     HorizontalLayout {
                         spacing: Theme.s2;
                         Dropdown { width: 200px; items: Store.macro-kinds; current: Store.macro-kind; selected(i) => { Store.macro-kind-set(i); } }
@@ -814,7 +827,7 @@ export component MacrosPage inherits VerticalLayout {
                         if !Store.macro-show-target && !Store.macro-show-target2 : Rectangle { horizontal-stretch: 1; }
                     }
                     if Store.macro-show-value : ParamRow {
-                        label: "Level";
+                        label: Store.macro-value-label;
                         value-text: Store.macro-value-text;
                         value: Store.macro-value-norm;
                         default-value: 0.8333;
@@ -822,6 +835,46 @@ export component MacrosPage inherits VerticalLayout {
                     }
                     HorizontalLayout { alignment: start; PrimaryButton { label: "Add action"; clicked => { Store.macro-action-add(); } } }
                     if Store.macro-note != "" : Text { text: Store.macro-note; color: Theme.accent; font-size: Theme.f-sm; wrap: word-wrap; }
+                    SectionTitle { text: "PRESSED BY A LEVEL"; }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text { text: "When the level of"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
+                        Dropdown { horizontal-stretch: 1; items: Store.macro-trig-targets; current: Store.macro-trig-target; selected(i) => { Store.macro-trig-target-set(i); } }
+                        Text { text: "goes over the threshold"; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; }
+                    }
+                    if Store.macro-trig-on : VerticalLayout {
+                        spacing: Theme.s2;
+                        ParamRow {
+                            label: "Threshold · " + Store.macro-trig-level-text;
+                            value-text: Store.macro-trig-db-text;
+                            value: Store.macro-trig-db-norm;
+                            default-value: 0.5;
+                            changed(v) => { Store.macro-trig-db-set(v); }
+                        }
+                        // The level now, against the threshold (under the slider).
+                        Rectangle {
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Theme.raised;
+                            clip: true;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * Store.macro-trig-level-norm;
+                                height: parent.height;
+                                border-radius: 4px;
+                                background: Store.macro-trig-level-over ? Theme.accent : Theme.text-3;
+                            }
+                            Rectangle { x: parent.width * Store.macro-trig-db-norm - 1px; width: 2px; height: parent.height; background: Theme.text; }
+                        }
+                        ParamRow {
+                            label: "Let go after it's been under for";
+                            value-text: Store.macro-trig-release-text;
+                            value: Store.macro-trig-release-norm;
+                            default-value: 0.3636;
+                            changed(v) => { Store.macro-trig-release-set(v); }
+                        }
+                        Text { text: Store.macro-trig-note; color: Theme.text-3; font-size: Theme.f-xs; wrap: word-wrap; }
+                    }
                 }
             }
         }

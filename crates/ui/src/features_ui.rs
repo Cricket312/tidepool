@@ -11,7 +11,7 @@ use tidepool_proto::model::{Command, MixerConfig};
 use crate::{with_app, App, AppWindow, FeatureRow, Features};
 
 /// The parts in the order shown: key, title, what it is and what "off" does.
-const PARTS: [(&str, &str, &str); 7] = [
+const PARTS: [(&str, &str, &str); 8] = [
     ("vst3", "VST3 plugins", "Effects from other makers, each in its own process. Off: no plugin starts, plugin effects pass audio through untouched, and there's no scanning."),
     ("network", "Network audio (VBAN)", "Audio to and from other computers on your network (Audio page). Off: nothing is sent or received."),
     ("recording", "Recording", "Multitrack recording. Off: the Record page is hidden and recording can't start."),
@@ -19,6 +19,7 @@ const PARTS: [(&str, &str, &str); 7] = [
     ("api_clients", "Other apps", "The macro pad, Aqua Glass and scripts, through Tidepool's local API. Off: only this window connects, and apps already connected are disconnected."),
     ("diagnostics", "Diagnostics", "Engine statistics (Diagnostics page). Off: the page is hidden and nothing is gathered."),
     ("auto_profiles", "Automatic profiles", "Profiles that switch on their own while an app runs or a device is plugged in (Profiles, above). Off: nothing is watched. Every profile shares this switch."),
+    ("level_triggers", "Level triggers", "Macro buttons pressed by a level going over a threshold (Macros page). Off: no levels are watched."),
 ];
 
 fn feature_of(key: &str) -> Option<Feature> {
@@ -29,6 +30,7 @@ fn feature_of(key: &str) -> Option<Feature> {
         "api_clients" => Feature::ApiClients,
         "diagnostics" => Feature::Diagnostics,
         "auto_profiles" => Feature::AutoProfiles,
+        "level_triggers" => Feature::LevelTriggers,
         _ => return None,
     })
 }

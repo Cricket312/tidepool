@@ -60,8 +60,15 @@ pub enum Request {
     OpenPluginEditor { effect: crate::effects::EffectId },
     /// Start a plugin that stopped (crashed, hung) again.
     RestartPlugin { effect: crate::effects::EffectId },
-    /// Press a macro button (a toggle switches on or off).
+    /// Press a macro button (a toggle switches on or off; a hold button
+    /// runs its actions for pressing, then those for letting go). Pressing
+    /// a button whose sequence is still running (waiting) stops it.
     RunMacro { id: crate::macros::MacroId },
+    /// A macro button pushed down (`down: true`) or let go: a hold button
+    /// runs its actions while held. Others run when pushed down, as
+    /// `run_macro`. A hold button stays held until the app that holds it
+    /// lets go or disconnects.
+    PressMacro { id: crate::macros::MacroId, down: bool },
     /// What each optional part (Settings → Features) costs now: CPU since
     /// the previous `get_costs`, its threads, processes and memory.
     GetCosts,
@@ -552,8 +559,12 @@ pub struct PluginStatus {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct MacroStatus {
     pub id: u32,
-    /// A toggle whose "on" actions hold right now.
+    /// Lit: a toggle whose "on" actions hold right now, or a hold button
+    /// that's held down.
     pub on: bool,
+    /// Its sequence is running (waiting before its next action).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
     /// Why its hotkey doesn't work (another app has it...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey_error: Option<String>,

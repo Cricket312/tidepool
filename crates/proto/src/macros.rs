@@ -1,18 +1,23 @@
 //! Macro buttons: a press runs a list of actions (mixer commands, starting
-//! or stopping a recording). A toggle button has a second list for "off";
-//! it's lit while its "on" actions already hold (e.g. the microphone is
-//! muted), so it follows changes made elsewhere. A button can have a
-//! global hotkey. They're the base for the ESP32 macro pad (Phase 7).
+//! or stopping a recording, switching profile, waiting). A toggle button has
+//! a second list for "off"; it's lit while its "on" actions already hold
+//! (e.g. the microphone is muted), so it follows changes made elsewhere. A
+//! hold button runs its actions while held down and the second list when
+//! let go (push-to-talk). A button can have a global hotkey, and can press
+//! itself while a level is over a threshold. They're the base for the
+//! ESP32 macro pad (Phase 7).
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Command, MixerConfig};
+use crate::model::{Command, MixerConfig, Target};
 
 pub type MacroId = u32;
 
 /// Most macro buttons, and most actions in one list.
 pub const MAX_MACROS: usize = 64;
 pub const MAX_ACTIONS: usize = 32;
+/// The longest wait in a sequence (10 minutes).
+pub const MAX_WAIT_MS: u32 = 600_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct MacroButton {
@@ -24,11 +29,51 @@ pub struct MacroButton {
     /// What a press does (for a toggle: switching it on).
     #[serde(default)]
     pub actions: Vec<MacroAction>,
-    /// A toggle's "off" actions. Empty: a push button.
+    /// A toggle's "off" actions; a hold button's actions for letting go.
+    /// Empty (and not `hold`): a push button.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off_actions: Vec<MacroAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<Hotkey>,
+    /// A hold button: `actions` when pressed, `off_actions` when let go.
+    /// Never a toggle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
+    /// Presses itself while a level is over a threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<LevelTrigger>,
+}
+
+/// "When a level goes over a threshold": the button is held down while
+/// the level is over `above_db`, and let go once it has stayed under for
+/// `release_ms`. A push or toggle button is pressed when the level goes
+/// over (and can be pressed again after it was let go).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LevelTrigger {
+    /// An input (its level after its effects, before its fader and mute)
+    /// or an output (as it leaves, after its fader).
+    pub target: Target,
+    /// Peak level, dBFS (-90 to 0).
+    pub above_db: f32,
+    /// 20 ms to 60 s.
+    #[serde(default = "default_release_ms")]
+    pub release_ms: u32,
+}
+
+fn default_release_ms() -> u32 {
+    500
+}
+
+impl LevelTrigger {
+    pub fn check(&self) -> Result<(), String> {
+        if !(-90.0..=0.0).contains(&self.above_db) {
+            return Err("a level trigger's threshold is -90 to 0 dB".into());
+        }
+        if !(20..=60_000).contains(&self.release_ms) {
+            return Err("a level trigger lets go after 20 ms to 60 s".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -41,6 +86,12 @@ pub enum MacroAction {
     /// Switch to a profile (Settings → Profiles). The actions after it
     /// apply to that profile's setup.
     LoadProfile { profile: crate::profiles::ProfileId },
+    /// Wait before the next action (1 ms to [`MAX_WAIT_MS`]). Pressing the
+    /// button again while it waits stops the rest.
+    Wait { ms: u32 },
+    /// Restart the audio engine: every stream reopens (the tray's
+    /// "Restart audio engine").
+    RestartAudio,
 }
 
 /// A global key combination ("Ctrl+Alt+M").
@@ -163,9 +214,16 @@ impl MacroAction {
         }
     }
 
+    /// Whether it changes the mix (waiting and restarting don't): a
+    /// toggle is lit by these only.
+    pub fn has_state(&self) -> bool {
+        !matches!(self, MacroAction::Wait { .. } | MacroAction::RestartAudio)
+    }
+
     /// Whether running this would change nothing now.
     fn holds(&self, config: &mut MixerConfig, recording: bool) -> bool {
         match self {
+            MacroAction::Wait { .. } | MacroAction::RestartAudio => true,
             MacroAction::StartRecording => recording,
             MacroAction::StopRecording => !recording,
             MacroAction::LoadProfile { profile } => config.profiles.active == Some(*profile),
@@ -179,20 +237,21 @@ impl MacroAction {
 
 impl MacroButton {
     pub fn is_toggle(&self) -> bool {
-        !self.off_actions.is_empty()
+        !self.hold && !self.off_actions.is_empty()
     }
 
-    /// A toggle is on while all of its "on" actions already hold. Push
-    /// buttons are never on.
+    /// A toggle is on while all of its "on" actions that change the mix
+    /// already hold. Push and hold buttons are never on by this (the
+    /// engine knows when a hold button is held).
     pub fn is_on(&self, config: &MixerConfig, recording: bool) -> bool {
-        if !self.is_toggle() || self.actions.is_empty() {
+        if !self.is_toggle() || !self.actions.iter().any(MacroAction::has_state) {
             return false;
         }
         let mut c = config.clone();
         self.actions.iter().all(|a| a.holds(&mut c, recording))
     }
 
-    /// What a press runs now.
+    /// What a press runs now (a hold button: its actions for pressing).
     pub fn press(&self, config: &MixerConfig, recording: bool) -> &[MacroAction] {
         if self.is_on(config, recording) {
             &self.off_actions
@@ -215,9 +274,21 @@ impl MacroButton {
         }
         for a in self.actions.iter().chain(&self.off_actions) {
             a.allowed()?;
+            if let MacroAction::Wait { ms } = a {
+                if *ms == 0 || *ms > MAX_WAIT_MS {
+                    return Err("a wait is 1 ms to 10 minutes".into());
+                }
+            }
         }
         if let Some(h) = &self.hotkey {
             h.check()?;
+        }
+        if let Some(t) = &self.trigger {
+            t.check()?;
+            // Restarting silences the level it watches: it would go round.
+            if self.actions.iter().chain(&self.off_actions).any(|a| *a == MacroAction::RestartAudio) {
+                return Err("a button pressed by a level can't restart the audio engine (restarting changes the level)".into());
+            }
         }
         Ok(())
     }
@@ -258,7 +329,7 @@ mod tests {
         let mut c = cfg();
         let mic = c.strips[0].id;
         let mute = |on| MacroAction::Command { command: Command::SetMute { strip: mic, on } };
-        let b = MacroButton { id: 1, name: "Mute mic".into(), color: String::new(), actions: vec![mute(true)], off_actions: vec![mute(false)], hotkey: None };
+        let b = MacroButton { id: 1, name: "Mute mic".into(), color: String::new(), actions: vec![mute(true)], off_actions: vec![mute(false)], hotkey: None, hold: false, trigger: None };
         assert!(!b.is_on(&c, false));
         assert_eq!(b.press(&c, false), &[mute(true)]);
         // Muted from anywhere (the fader's M button): the button lights.
@@ -277,12 +348,21 @@ mod tests {
         assert!(!two.is_on(&c, false));
         c.apply(&Command::SetRoute { strip: mic, bus, on: true, level_db: None }).unwrap();
         assert!(two.is_on(&c, false));
+        // Waits and restarts don't decide whether it's lit.
+        let seq = MacroButton { actions: vec![mute(true), MacroAction::Wait { ms: 500 }, MacroAction::RestartAudio], ..b.clone() };
+        assert!(seq.is_on(&c, false));
+        let only_wait = MacroButton { actions: vec![MacroAction::Wait { ms: 500 }], ..b.clone() };
+        assert!(!only_wait.is_on(&c, false), "nothing to be lit by");
+        // A hold button is never a toggle; a press runs its actions.
+        let hold = MacroButton { hold: true, ..b.clone() };
+        assert!(!hold.is_toggle() && !hold.is_on(&c, false));
+        assert_eq!(hold.press(&c, false), &[mute(true)]);
         let _ = Target::Strip(mic);
     }
 
     #[test]
     fn checks() {
-        let ok = MacroButton { id: 1, name: "Go".into(), color: "#3ddbb5".into(), actions: vec![MacroAction::StartRecording], off_actions: vec![], hotkey: None };
+        let ok = MacroButton { id: 1, name: "Go".into(), color: "#3ddbb5".into(), actions: vec![MacroAction::StartRecording], off_actions: vec![], hotkey: None, hold: false, trigger: None };
         assert!(ok.check().is_ok());
         assert!(MacroButton { name: " ".into(), ..ok.clone() }.check().is_err());
         assert!(MacroButton { color: "red".into(), ..ok.clone() }.check().is_err());
@@ -291,6 +371,23 @@ mod tests {
         let perm = MacroAction::Command { command: Command::SetDefaultsPermission { permission: crate::model::Permission::Granted } };
         assert!(MacroButton { off_actions: vec![perm], ..ok.clone() }.check().is_err());
         assert!(MacroButton { actions: vec![MacroAction::StopRecording; 33], ..ok.clone() }.check().is_err());
+        // Waits: 1 ms to 10 minutes.
+        assert!(MacroButton { actions: vec![MacroAction::Wait { ms: 1500 }], ..ok.clone() }.check().is_ok());
+        assert!(MacroButton { actions: vec![MacroAction::Wait { ms: 0 }], ..ok.clone() }.check().is_err());
+        assert!(MacroButton { off_actions: vec![MacroAction::Wait { ms: MAX_WAIT_MS + 1 }], ..ok.clone() }.check().is_err());
+        // Level triggers: a sane threshold and release, and no restarting.
+        let trig = LevelTrigger { target: Target::Strip(1), above_db: -30.0, release_ms: 500 };
+        let t = MacroButton { trigger: Some(trig.clone()), hold: true, ..ok.clone() };
+        assert!(t.check().is_ok());
+        assert!(MacroButton { trigger: Some(LevelTrigger { above_db: 3.0, ..trig.clone() }), ..ok.clone() }.check().is_err());
+        assert!(MacroButton { trigger: Some(LevelTrigger { release_ms: 5, ..trig.clone() }), ..ok.clone() }.check().is_err());
+        assert!(MacroButton { actions: vec![MacroAction::RestartAudio], ..t.clone() }.check().is_err());
+        assert!(MacroButton { actions: vec![MacroAction::RestartAudio], ..ok.clone() }.check().is_ok());
+        let s = serde_json::to_string(&t).unwrap();
+        assert!(s.contains(r#""hold":true,"trigger":{"target":{"kind":"strip","id":1},"above_db":-30.0,"release_ms":500}"#), "{s}");
+        let old: LevelTrigger = serde_json::from_str(r#"{"target":{"kind":"bus","id":2},"above_db":-20}"#).unwrap();
+        assert_eq!(old.release_ms, 500);
+        assert_eq!(serde_json::to_string(&MacroAction::Wait { ms: 250 }).unwrap(), r#"{"do":"wait","ms":250}"#);
         let s = serde_json::to_string(&ok).unwrap();
         assert_eq!(s, r##"{"id":1,"name":"Go","color":"#3ddbb5","actions":[{"do":"start_recording"}]}"##);
         assert_eq!(serde_json::from_str::<MacroButton>(&s).unwrap(), ok);

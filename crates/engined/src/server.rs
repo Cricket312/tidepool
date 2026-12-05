@@ -2,7 +2,7 @@
 //! engine, connected clients, and the tray. Single-threaded: everything that
 //! changes state arrives as a `Ctl` message.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use tidepool_proto::ipc::{
     ChannelMeter, DeviceInfo, EngineStats, EngineStatus, Event, Flow, MeterFrame, PermissionKind, Request, PROTOCOL_VERSION,
 };
 use tidepool_proto::model::{BusOutput, Command, MixerConfig, Permission, StripSource};
-use tidepool_proto::macros::{key_code, Hotkey, MacroAction, MacroId};
+use tidepool_proto::macros::{key_code, Hotkey, MacroAction, MacroButton, MacroId};
 
 use crate::cables::{CableEvent, CableManager};
 use crate::defaults::{DefaultsGuard, Outcome};
@@ -22,6 +22,7 @@ use crate::plugins::{HubEvent, PluginHub, PluginMsg};
 use crate::tray::{Tray, TrayAction};
 use crate::{autostart, config::ConfigStore, costs, info, ipc, procstats, warn};
 use crate::profiles::{AutoSwitcher, ProfileStore, BACKUP_EVERY};
+use crate::automation::{level_of, Holder, Run, TriggerWatch, TRIGGER_EVERY};
 use tidepool_proto::features::{Feature, FeatureCost};
 use tidepool_proto::ipc::ProfileStatus;
 use tidepool_proto::profiles::{ProfileFile, ProfileId};
@@ -172,6 +173,13 @@ pub struct Server {
     auto_reported: Duration,
     switch_fade: bool,
     last_backup_check: Instant,
+    /// Macro sequences waiting before their next action; hold buttons held
+    /// down (and by whom); level triggers, and the time they took.
+    runs: Vec<Run>,
+    held: HashMap<MacroId, HashSet<Holder>>,
+    triggers: HashMap<MacroId, TriggerWatch>,
+    trig_busy: Duration,
+    trig_reported: Duration,
 }
 
 impl Server {
@@ -260,6 +268,11 @@ impl Server {
             auto_reported: Duration::ZERO,
             switch_fade: false,
             last_backup_check: Instant::now(),
+            runs: Vec::new(),
+            held: HashMap::new(),
+            triggers: HashMap::new(),
+            trig_busy: Duration::ZERO,
+            trig_reported: Duration::ZERO,
         };
         s.daily_backup();
         ipc::OTHER_APPS.store(s.config.features.api_clients, std::sync::atomic::Ordering::Relaxed);
@@ -291,7 +304,12 @@ impl Server {
             .config
             .macros
             .iter()
-            .map(|m| tidepool_proto::ipc::MacroStatus { id: m.id, on: m.is_on(&self.config, rec), hotkey_error: self.hotkey_errors.get(&HotkeyFor::Macro(m.id)).cloned() })
+            .map(|m| tidepool_proto::ipc::MacroStatus {
+                id: m.id,
+                on: if m.hold { self.held.contains_key(&m.id) } else { m.is_on(&self.config, rec) },
+                running: self.runs.iter().any(|r| r.id == m.id),
+                hotkey_error: self.hotkey_errors.get(&HotkeyFor::Macro(m.id)).cloned(),
+            })
             .collect();
         st.profiles = self
             .config
@@ -438,37 +456,205 @@ impl Server {
         self.recording.as_ref().is_some_and(|r| r.is_active())
     }
 
-    /// Press macro button `id`: its actions (a lit toggle: its "off"
-    /// actions), each as if sent on its own. All are tried; the errors
-    /// come back together.
-    fn run_macro(&mut self, id: MacroId) -> Result<(), String> {
-        let m = self.config.macros.iter().find(|m| m.id == id).cloned().ok_or_else(|| format!("no macro button {id}"))?;
-        let actions = m.press(&self.config, self.recording_active()).to_vec();
-        let mut errors = Vec::new();
-        for a in actions {
-            let r = match a {
-                MacroAction::Command { command } => self.apply_command(command),
-                MacroAction::StartRecording if self.recording_active() => Ok(()),
-                MacroAction::StartRecording => self.start_recording(),
-                MacroAction::StopRecording => {
-                    self.stop_recording();
-                    Ok(())
-                }
-                MacroAction::LoadProfile { profile } => self.load_profile(profile, Why::Hand),
-            };
-            if let Err(e) = r {
-                errors.push(e);
-            }
+    fn macro_by_id(&self, id: MacroId) -> Result<MacroButton, String> {
+        self.config.macros.iter().find(|m| m.id == id).cloned().ok_or_else(|| format!("no macro button {id}"))
+    }
+
+    /// Press macro button `id` (a click in the window, `run_macro`). A hold
+    /// button is pressed and let go at once, unless something holds it.
+    fn run_macro(&mut self, id: MacroId, by: Holder) -> Result<(), String> {
+        let m = self.macro_by_id(id)?;
+        if !m.hold {
+            return self.macro_key(id, by, true);
         }
-        info!("macro \"{}\" ran{}", m.name, if errors.is_empty() { String::new() } else { format!(" with {} error(s)", errors.len()) });
-        let ev = Event::Status { status: self.status() };
-        self.broadcast(&ev);
-        self.update_tray();
+        if self.held.contains_key(&id) {
+            return Ok(());
+        }
+        self.cancel_run(id);
+        let actions = m.actions.iter().chain(&m.off_actions).cloned().collect();
+        self.start_run(&m, actions, true)
+    }
+
+    /// Macro button `id` pushed down or let go by `by`. A push or toggle
+    /// button runs when pushed down (a lit toggle: its "off" actions);
+    /// pushing it while its sequence still runs stops that instead (a level
+    /// leaves it running). A hold button runs its actions when the first
+    /// holder pushes it, and its "let go" actions when the last one lets
+    /// go, stopping what still runs.
+    fn macro_key(&mut self, id: MacroId, by: Holder, down: bool) -> Result<(), String> {
+        let m = self.macro_by_id(id)?;
+        let log = by != Holder::Trigger;
+        if !m.hold {
+            if !down {
+                return Ok(());
+            }
+            if self.runs.iter().any(|r| r.id == id) {
+                if by != Holder::Trigger {
+                    self.cancel_run(id);
+                    self.macro_status_changed();
+                }
+                return Ok(());
+            }
+            let actions = m.press(&self.config, self.recording_active()).to_vec();
+            return self.start_run(&m, actions, log);
+        }
+        let holders = self.held.entry(id).or_default();
+        let changed = if down {
+            let first = holders.is_empty();
+            holders.insert(by) && first
+        } else {
+            holders.remove(&by) && holders.is_empty()
+        };
+        if self.held.get(&id).is_some_and(|h| h.is_empty()) {
+            self.held.remove(&id);
+        }
+        if !changed {
+            return Ok(());
+        }
+        self.cancel_run(id);
+        let actions = if down { m.actions.clone() } else { m.off_actions.clone() };
+        self.start_run(&m, actions, log)
+    }
+
+    /// Start running `actions` of button `m`: those before the first wait
+    /// now, the rest later. Errors from now come back.
+    fn start_run(&mut self, m: &MacroButton, actions: Vec<MacroAction>, log: bool) -> Result<(), String> {
+        let mut run = Run::new(m.id, m.name.clone(), actions);
+        self.step_run(&mut run);
+        let errors = std::mem::take(&mut run.errors);
+        if log {
+            let what = if run.done() { "ran" } else { "started (it waits)" };
+            info!("macro \"{}\" {what}{}", m.name, if errors.is_empty() { String::new() } else { format!(" with {} error(s)", errors.len()) });
+        }
+        if !run.done() {
+            self.runs.push(run);
+        }
+        self.macro_status_changed();
         if errors.is_empty() {
             Ok(())
         } else {
             Err(format!("{}: {}", m.name, errors.join("; ")))
         }
+    }
+
+    /// Run a sequence's actions that are due, up to its next wait.
+    fn step_run(&mut self, run: &mut Run) {
+        let now = Instant::now();
+        while let Some(a) = run.next(now) {
+            if let Err(e) = self.do_action(a) {
+                run.errors.push(e);
+            }
+        }
+    }
+
+    fn do_action(&mut self, a: MacroAction) -> Result<(), String> {
+        match a {
+            MacroAction::Command { command } => self.apply_command(command),
+            MacroAction::StartRecording if self.recording_active() => Ok(()),
+            MacroAction::StartRecording => self.start_recording(),
+            MacroAction::StopRecording => {
+                self.stop_recording();
+                Ok(())
+            }
+            MacroAction::LoadProfile { profile } => self.load_profile(profile, Why::Hand),
+            MacroAction::RestartAudio => {
+                info!("a macro restarts the audio engine");
+                self.full_restart = true;
+                self.rebuild_at = Some(Instant::now());
+                Ok(())
+            }
+            MacroAction::Wait { .. } => Ok(()),
+        }
+    }
+
+    /// Stop what still runs of button `id`.
+    fn cancel_run(&mut self, id: MacroId) {
+        let before = self.runs.len();
+        self.runs.retain(|r| r.id != id);
+        if self.runs.len() < before {
+            info!("macro {id}: the rest of its sequence was stopped");
+        }
+    }
+
+    /// Sequences whose wait is over: their next actions.
+    fn resume_runs(&mut self, now: Instant) {
+        if !self.runs.iter().any(|r| now >= r.at) {
+            return;
+        }
+        let (due, waiting): (Vec<Run>, Vec<Run>) = std::mem::take(&mut self.runs).into_iter().partition(|r| now >= r.at);
+        self.runs = waiting;
+        for mut run in due {
+            self.step_run(&mut run);
+            if !run.errors.is_empty() {
+                let message = format!("{}: {}", run.name, run.errors.join("; "));
+                warn!("macro {message}");
+                self.broadcast(&Event::Error { message });
+                run.errors.clear();
+            }
+            if !run.done() {
+                self.runs.push(run);
+            }
+        }
+        self.macro_status_changed();
+    }
+
+    fn macro_status_changed(&mut self) {
+        let ev = Event::Status { status: self.status() };
+        self.broadcast(&ev);
+        self.update_tray();
+    }
+
+    /// Let go of every hold button that `pred` holds.
+    fn let_go_all(&mut self, pred: impl Fn(Holder) -> bool) {
+        let mut held: Vec<(MacroId, Holder)> = Vec::new();
+        for (id, hs) in &self.held {
+            held.extend(hs.iter().filter(|h| pred(**h)).map(|h| (*id, *h)));
+        }
+        for (id, h) in held {
+            if let Err(message) = self.macro_key(id, h, false) {
+                warn!("macro: {message}");
+            }
+        }
+    }
+
+    fn triggers_on(&self) -> bool {
+        self.config.features.level_triggers && self.config.macros.iter().any(|m| m.trigger.is_some())
+    }
+
+    /// Levels for the triggers: press or let go of their buttons.
+    fn check_triggers(&mut self, frame: &tidepool_proto::ipc::MeterFrame, dt: Duration) {
+        let mut edges = Vec::new();
+        for m in &self.config.macros {
+            let Some(t) = &m.trigger else { continue };
+            if let Some(down) = self.triggers.entry(m.id).or_default().step(t, level_of(frame, t.target), dt) {
+                edges.push((m.id, down));
+            }
+        }
+        for (id, down) in edges {
+            if let Err(message) = self.macro_key(id, Holder::Trigger, down) {
+                warn!("level trigger: {message}");
+                self.broadcast(&Event::Error { message });
+            }
+        }
+    }
+
+    /// Holds and level watches that no longer apply: the trigger was
+    /// removed or switched off (its button is let go), or the button is
+    /// gone or no longer a hold button (forgotten).
+    fn tidy_holds(&mut self) {
+        if self.held.is_empty() && self.triggers.is_empty() {
+            return;
+        }
+        let on = self.config.features.level_triggers;
+        let lost: Vec<MacroId> = self.triggers.keys().copied().filter(|id| !on || !self.config.macros.iter().any(|m| m.id == *id && m.trigger.is_some())).collect();
+        for id in lost {
+            self.triggers.remove(&id);
+            if self.held.get(&id).is_some_and(|h| h.contains(&Holder::Trigger)) {
+                let _ = self.macro_key(id, Holder::Trigger, false);
+            }
+        }
+        let cfg = &self.config;
+        self.held.retain(|id, _| cfg.macros.iter().any(|m| m.id == *id && m.hold));
     }
 
     /// Register the macros' hotkeys (on the tray's thread).
@@ -490,6 +676,8 @@ impl Server {
         self.hotkey_map = with.iter().map(|(id, _)| *id).collect();
         self.hotkey_list = list.clone();
         self.hotkey_errors.clear();
+        // The tray forgets the keys held down: let go of what they hold.
+        self.let_go_all(|h| h == Holder::Hotkey);
         match self.tray.as_ref() {
             Some(t) => t.set_hotkeys(list),
             None => {
@@ -702,13 +890,21 @@ impl Server {
             TrayAction::Exit => self.shutdown = true,
             TrayAction::Hotkey(i) => {
                 let r = match self.hotkey_map.get(i).copied() {
-                    Some(HotkeyFor::Macro(id)) => self.run_macro(id),
+                    Some(HotkeyFor::Macro(id)) => self.macro_key(id, Holder::Hotkey, true),
                     Some(HotkeyFor::Profile(id)) => self.load_profile(id, Why::Hand),
                     None => Ok(()),
                 };
                 if let Err(message) = r {
                     warn!("hotkey: {message}");
                     self.broadcast(&Event::Error { message });
+                }
+            }
+            TrayAction::HotkeyUp(i) => {
+                if let Some(HotkeyFor::Macro(id)) = self.hotkey_map.get(i).copied() {
+                    if let Err(message) = self.macro_key(id, Holder::Hotkey, false) {
+                        warn!("hotkey: {message}");
+                        self.broadcast(&Event::Error { message });
+                    }
                 }
             }
             TrayAction::HotkeysRegistered => {
@@ -906,7 +1102,12 @@ impl Server {
                 self.update_tray();
             }
             Request::RunMacro { id: macro_id } => {
-                if let Err(message) = self.run_macro(macro_id) {
+                if let Err(message) = self.run_macro(macro_id, Holder::Client(id)) {
+                    self.reply(id, Event::Error { message });
+                }
+            }
+            Request::PressMacro { id: macro_id, down } => {
+                if let Err(message) = self.macro_key(macro_id, Holder::Client(id), down) {
                     self.reply(id, Event::Error { message });
                 }
             }
@@ -980,6 +1181,9 @@ impl Server {
         let watch = self.auto_busy.saturating_sub(self.auto_reported);
         self.auto_reported = self.auto_busy;
         let rules = self.config.profiles.list.iter().filter(|p| !p.auto.is_empty()).count();
+        let trig = self.trig_busy.saturating_sub(self.trig_reported);
+        self.trig_reported = self.trig_busy;
+        let watched = self.config.macros.iter().filter(|m| m.trigger.is_some()).count();
         let mut v = vec![
             cost("vst3", Some(Part::Vst3), if !f.vst3 { off() } else if plugins == 0 { "no plugins in use".into() } else { format!("{} running", plural(plugins, "plugin", "plugins")) }),
             cost("network", Some(Part::Network), if !self.config.vban.enabled { off() } else if streams == 0 { "on, no streams".into() } else if in_use == 0 { format!("{} set up, none in use by a channel", plural(streams, "stream", "streams")) } else { format!("{} set up, {in_use} in use", plural(streams, "stream", "streams")) }),
@@ -988,6 +1192,7 @@ impl Server {
             cost("api_clients", Some(Part::Api), if !f.api_clients { off() } else if api.is_empty() { "no apps connected".into() } else { format!("{} connected", plural(api.len(), "app", "apps")) }),
             cost("diagnostics", None, if !f.diagnostics { off() } else { "gathered only while the Diagnostics page is open".into() }),
             cost("auto_profiles", None, if !f.auto_profiles { off() } else if rules == 0 { "no profile switches on its own, so nothing is watched".into() } else { format!("looking at running apps and devices every 2 s for {}", plural(rules, "profile", "profiles")) }),
+            cost("level_triggers", None, if !f.level_triggers { off() } else if watched == 0 { "no button has a level trigger, so no levels are read".into() } else { format!("reading levels 50 times a second for {}", plural(watched, "button", "buttons")) }),
         ];
         // Statistics and the watcher run on the control thread: the time
         // they took.
@@ -996,6 +1201,7 @@ impl Server {
             match c.feature.as_str() {
                 "diagnostics" => c.cpu_pct = share(diag),
                 "auto_profiles" => c.cpu_pct = share(watch),
+                "level_triggers" => c.cpu_pct = share(trig),
                 _ => {}
             }
         }
@@ -1025,6 +1231,9 @@ impl Server {
     fn switch_config(&mut self, next: MixerConfig, ui: Option<serde_json::Value>) {
         let apps_were = self.config.features.api_clients;
         self.config = next;
+        // Held buttons and level watches belong to the setup before.
+        self.held.clear();
+        self.triggers.clear();
         self.rev += 1;
         self.engine.fade_next();
         self.switch_fade = true;
@@ -1303,6 +1512,12 @@ impl Server {
         if self.config.features.auto_profiles && self.config.profiles.any_auto() {
             wake = wake.min(self.last_auto + Duration::from_secs(2));
         }
+        if let Some(t) = self.runs.iter().map(|r| r.at).min() {
+            wake = wake.min(t);
+        }
+        if self.triggers_on() {
+            wake = wake.min(self.last_meter_take + TRIGGER_EVERY);
+        }
         wake
     }
 
@@ -1385,13 +1600,23 @@ impl Server {
             self.last_backup_check = now;
             self.daily_backup();
         }
-        // Meters: take once, merge into every subscriber's pending frame,
-        // send to those that are due.
-        if self.clients.values().any(|c| c.meter_interval.is_some())
-            && now.duration_since(self.last_meter_take) >= Duration::from_millis(15)
-        {
+        // Macro sequences whose wait is over; holds and level watches that
+        // no longer apply.
+        self.resume_runs(now);
+        self.tidy_holds();
+        // Meters: take once, for level triggers and to merge into every
+        // subscriber's pending frame, sending to those that are due.
+        let subscribed = self.clients.values().any(|c| c.meter_interval.is_some());
+        let triggers = self.triggers_on();
+        let since = now.duration_since(self.last_meter_take);
+        if (subscribed && since >= Duration::from_millis(15)) || (triggers && since >= TRIGGER_EVERY) {
             self.last_meter_take = now;
+            let t0 = Instant::now();
             let frame = self.engine.meters();
+            if triggers {
+                self.check_triggers(&frame, since);
+                self.trig_busy += t0.elapsed();
+            }
             for c in self.clients.values_mut() {
                 if let Some(iv) = c.meter_interval {
                     merge_frame(&mut c.pending, &frame);
@@ -1432,6 +1657,7 @@ impl Server {
                 }
                 Ok(Ctl::Gone(id)) => {
                     self.clients.remove(&id);
+                    self.let_go_all(|h| h == Holder::Client(id));
                 }
                 Ok(Ctl::Request { id, req }) => self.handle_request(id, req),
                 Ok(Ctl::Engine(EngineEvent::StreamFailed { name, error })) => {

@@ -25,11 +25,14 @@ pub struct Features {
     /// Profiles switching on their own when an app runs or a device is
     /// plugged in. Off: nothing is watched. Every profile shares it.
     pub auto_profiles: bool,
+    /// Macro buttons pressed by a level going over a threshold. Off: no
+    /// levels are watched.
+    pub level_triggers: bool,
 }
 
 impl Default for Features {
     fn default() -> Self {
-        Self { vst3: true, recording: true, hotkeys: true, api_clients: true, diagnostics: true, auto_profiles: true }
+        Self { vst3: true, recording: true, hotkeys: true, api_clients: true, diagnostics: true, auto_profiles: true, level_triggers: true }
     }
 }
 
@@ -43,10 +46,19 @@ pub enum Feature {
     ApiClients,
     Diagnostics,
     AutoProfiles,
+    LevelTriggers,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 6] = [Feature::Vst3, Feature::Recording, Feature::Hotkeys, Feature::ApiClients, Feature::Diagnostics, Feature::AutoProfiles];
+    pub const ALL: [Feature; 7] = [
+        Feature::Vst3,
+        Feature::Recording,
+        Feature::Hotkeys,
+        Feature::ApiClients,
+        Feature::Diagnostics,
+        Feature::AutoProfiles,
+        Feature::LevelTriggers,
+    ];
 }
 
 impl Features {
@@ -58,6 +70,7 @@ impl Features {
             Feature::ApiClients => self.api_clients,
             Feature::Diagnostics => self.diagnostics,
             Feature::AutoProfiles => self.auto_profiles,
+            Feature::LevelTriggers => self.level_triggers,
         }
     }
 
@@ -69,6 +82,7 @@ impl Features {
             Feature::ApiClients => self.api_clients = on,
             Feature::Diagnostics => self.diagnostics = on,
             Feature::AutoProfiles => self.auto_profiles = on,
+            Feature::LevelTriggers => self.level_triggers = on,
         }
     }
 }
@@ -78,7 +92,7 @@ impl Features {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct FeatureCost {
     /// "vst3", "network", "recording", "hotkeys", "api_clients", "diagnostics",
-    /// "auto_profiles".
+    /// "auto_profiles", "level_triggers".
     pub feature: String,
     /// Share of the whole CPU (all cores, as Task Manager shows it) since the
     /// previous `get_costs`, percent.

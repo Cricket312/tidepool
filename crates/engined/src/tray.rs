@@ -22,8 +22,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu, TranslateMessage,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, KillTimer, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TrackPopupMenu, TranslateMessage,
     HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, TPM_BOTTOMALIGN,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP,
     WM_NULL, WM_RBUTTONUP, WNDCLASSW,
@@ -41,6 +41,8 @@ pub enum TrayAction {
     Exit,
     /// A macro hotkey was pressed: its index in the last `set_hotkeys` list.
     Hotkey(usize),
+    /// That hotkey's key was let go (for hold buttons).
+    HotkeyUp(usize),
     /// `set_hotkeys` is done: `hotkey_errors` has the outcome.
     HotkeysRegistered,
 }
@@ -49,6 +51,9 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_TRAY_REFRESH: u32 = WM_APP + 2;
 const WM_TRAY_HOTKEYS: u32 = WM_APP + 3;
 const WM_HOTKEY: u32 = 0x0312;
+const WM_TIMER: u32 = 0x0113;
+/// Looks for hotkeys being let go, every 20 ms while one is down.
+const KEY_TIMER: usize = 1;
 
 const ID_OPEN: u32 = 1;
 const ID_MUTE_OUT: u32 = 2;
@@ -340,12 +345,17 @@ unsafe fn show_menu(hwnd: HWND) {
 thread_local! {
     /// How many hotkeys are registered (ids 1..=n).
     static HOTKEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Hotkeys held down: (index, virtual key).
+    static DOWN: RefCell<Vec<(usize, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Replace the registered hotkeys with the shared list (ids 1..=n, in
 /// order), note which failed, and tell the control loop.
 unsafe fn register_hotkeys(hwnd: HWND) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT};
+    // Keys held down are forgotten (the control loop lets go of them).
+    DOWN.with(|d| d.borrow_mut().clear());
+    let _ = KillTimer(Some(hwnd), KEY_TIMER);
     for id in 1..=HOTKEYS.with(|h| h.get()) {
         let _ = UnregisterHotKey(Some(hwnd), id as i32);
     }
@@ -383,6 +393,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_HOTKEY => {
             if let Some(i) = (wparam.0 as usize).checked_sub(1) {
                 send(TrayAction::Hotkey(i));
+                // Watch for its key being let go: it's in the high word.
+                // Windows sends no message for that.
+                let vk = ((lparam.0 as usize >> 16) & 0xFFFF) as u32;
+                DOWN.with(|d| {
+                    let mut d = d.borrow_mut();
+                    if !d.iter().any(|(j, _)| *j == i) {
+                        d.push((i, vk));
+                    }
+                });
+                SetTimer(Some(hwnd), KEY_TIMER, 20, None);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == KEY_TIMER => {
+            use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+            let mut up = Vec::new();
+            let idle = DOWN.with(|d| {
+                let mut d = d.borrow_mut();
+                d.retain(|(i, vk)| {
+                    let held = *vk != 0 && (GetAsyncKeyState(*vk as i32) as u16 & 0x8000) != 0;
+                    if !held {
+                        up.push(*i);
+                    }
+                    held
+                });
+                d.is_empty()
+            });
+            for i in up {
+                send(TrayAction::HotkeyUp(i));
+            }
+            if idle {
+                let _ = KillTimer(Some(hwnd), KEY_TIMER);
             }
             LRESULT(0)
         }
@@ -436,6 +478,7 @@ mod tests {
 
     /// Registers Ctrl+Alt+Shift+F24 for a moment. The press is a WM_HOTKEY
     /// posted to the tray's own hidden window: no keys are sent anywhere.
+    /// Its key isn't down, so it's let go 20 ms later.
     #[test]
     fn hotkeys_register_report_and_fire() {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -450,9 +493,12 @@ mod tests {
         assert!(errors[1].as_deref().is_some_and(|e| e.starts_with("Ctrl+Alt+Shift+F24 is already taken")));
         unsafe {
             let h = HWND(tray.hwnd.load(Ordering::Acquire) as _);
-            PostMessageW(Some(h), WM_HOTKEY, WPARAM(1), LPARAM(0)).unwrap();
+            // F24 (0x87) in the high word, the modifiers in the low one.
+            PostMessageW(Some(h), WM_HOTKEY, WPARAM(1), LPARAM((0x87 << 16) | 0b111)).unwrap();
         }
         assert_eq!(next(&rx), TrayAction::Hotkey(0));
+        // Nobody holds F24 down: let go at the next look (a hold button).
+        assert_eq!(next(&rx), TrayAction::HotkeyUp(0));
         // Cleared again.
         tray.set_hotkeys(Vec::new());
         assert_eq!(next(&rx), TrayAction::HotkeysRegistered);
