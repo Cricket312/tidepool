@@ -23,6 +23,8 @@ use crate::tray::{Tray, TrayAction};
 use crate::{autostart, config::ConfigStore, costs, info, ipc, procstats, warn};
 use crate::profiles::{AutoSwitcher, ProfileStore, BACKUP_EVERY};
 use crate::automation::{level_of, Holder, Run, TriggerWatch, TRIGGER_EVERY};
+use crate::midi::MidiHub;
+use tidepool_proto::midi::{encode, ControlMode, MidiControl, MidiEffect, MidiMapId, MidiMapping};
 use tidepool_proto::features::{Feature, FeatureCost};
 use tidepool_proto::ipc::ProfileStatus;
 use tidepool_proto::profiles::{ProfileFile, ProfileId};
@@ -57,6 +59,8 @@ pub enum Ctl {
     Tray(TrayAction),
     Cable(CableEvent),
     Plugin(PluginMsg),
+    /// A MIDI message from a controller (the input's name).
+    Midi { device: std::sync::Arc<str>, msg: u32 },
 }
 
 struct Client {
@@ -180,6 +184,20 @@ pub struct Server {
     triggers: HashMap<MacroId, TriggerWatch>,
     trig_busy: Duration,
     trig_reported: Duration,
+    /// MIDI controllers: the open ones; the client learning a control;
+    /// buttons held down and the feedback last sent, per mapping; the
+    /// config revision feedback was last sent for (and a macro's light
+    /// changed since); when controllers were last looked for; the time
+    /// spent on messages.
+    midi: MidiHub,
+    midi_learner: Option<ClientId>,
+    midi_down: HashSet<MidiMapId>,
+    midi_sent: HashMap<MidiMapId, u16>,
+    feedback_rev: u64,
+    feedback_due: bool,
+    last_midi_scan: Instant,
+    midi_busy: Duration,
+    midi_reported: Duration,
 }
 
 impl Server {
@@ -218,6 +236,7 @@ impl Server {
         let plugins = PluginHub::new(store.dir(), ctl_tx.clone());
         let profiles = ProfileStore::new(store.dir());
         let profile_ui = config.profiles.active.and_then(|id| profiles.read(id).ok()).and_then(|f| f.ui);
+        let midi = MidiHub::new(ctl_tx.clone());
         let tray = Tray::start(ctl_tx);
         if tray.is_none() {
             warn!("tray icon unavailable");
@@ -273,7 +292,17 @@ impl Server {
             triggers: HashMap::new(),
             trig_busy: Duration::ZERO,
             trig_reported: Duration::ZERO,
+            midi,
+            midi_learner: None,
+            midi_down: HashSet::new(),
+            midi_sent: HashMap::new(),
+            feedback_rev: 0,
+            feedback_due: true,
+            last_midi_scan: Instant::now(),
+            midi_busy: Duration::ZERO,
+            midi_reported: Duration::ZERO,
         };
+        s.sync_midi(false);
         s.daily_backup();
         ipc::OTHER_APPS.store(s.config.features.api_clients, std::sync::atomic::Ordering::Relaxed);
         s.sync_plugins();
@@ -599,6 +628,7 @@ impl Server {
     }
 
     fn macro_status_changed(&mut self) {
+        self.feedback_due = true;
         let ev = Event::Status { status: self.status() };
         self.broadcast(&ev);
         self.update_tray();
@@ -615,6 +645,125 @@ impl Server {
                 warn!("macro: {message}");
             }
         }
+    }
+
+    /// Open the controllers the mappings use (every one while learning),
+    /// close the rest, and tell the windows when that changes. `relist`:
+    /// ask Windows for the list again (a controller plugged in or out).
+    fn sync_midi(&mut self, relist: bool) {
+        let on = self.config.features.midi;
+        if !on {
+            self.midi_learner = None;
+        }
+        let want: HashSet<String> = if !on {
+            HashSet::new()
+        } else if self.midi_learner.is_some() {
+            self.midi.input_names().into_iter().collect()
+        } else {
+            self.config.midi.iter().map(|m| m.device.clone()).collect()
+        };
+        let (changed, fresh) = self.midi.sync(&want, relist);
+        if !fresh.is_empty() {
+            // Just opened: show it where everything is.
+            let cfg = &self.config;
+            self.midi_sent.retain(|id, _| !cfg.midi.iter().any(|m| m.id == *id && fresh.contains(&m.device)));
+            self.feedback_due = true;
+        }
+        // Buttons held on a controller that's closed, or by a mapping
+        // that's gone: let go.
+        let open: HashSet<MidiMapId> = self.config.midi.iter().filter(|m| self.midi.is_open(&m.device)).map(|m| m.id).collect();
+        self.let_go_all(|h| matches!(h, Holder::Midi(id) if !open.contains(&id)));
+        self.midi_down.retain(|id| open.contains(id));
+        if changed {
+            self.broadcast_midi();
+        }
+    }
+
+    fn midi_event(&mut self) -> Event {
+        let (inputs, outputs) = self.midi.ports();
+        Event::Midi { inputs, outputs, learning: self.midi_learner.is_some() }
+    }
+
+    fn broadcast_midi(&mut self) {
+        let ev = self.midi_event();
+        self.broadcast(&ev);
+    }
+
+    /// A message from a controller: learned, or what its mappings do.
+    fn on_midi(&mut self, device: &str, msg: u32) {
+        let t0 = Instant::now();
+        let Some((control, value)) = tidepool_proto::midi::decode(msg) else { return };
+        if let Some(client) = self.midi_learner {
+            // A key let go isn't a choice.
+            if matches!(control, MidiControl::Note { .. }) && value == 0 {
+                return;
+            }
+            self.midi_learner = None;
+            info!("MIDI: learned {} on {device}", control.label());
+            self.reply(client, Event::MidiLearned { device: device.to_string(), control, value });
+            self.sync_midi(false);
+            self.broadcast_midi();
+            return;
+        }
+        if !self.config.features.midi {
+            return;
+        }
+        let maps: Vec<MidiMapping> = self.config.midi.iter().filter(|m| m.device == device && m.control == control).cloned().collect();
+        for m in maps {
+            let was = self.midi_down.contains(&m.id);
+            if m.is_down(value) {
+                self.midi_down.insert(m.id);
+            } else {
+                self.midi_down.remove(&m.id);
+            }
+            match m.effect(&self.config, value, was) {
+                Some(MidiEffect::Command(command)) => {
+                    if let Err(e) = self.apply_command(command) {
+                        warn!("MIDI: {e}");
+                    }
+                    // A fader or knob moved by hand is where it shows
+                    // already: nothing is sent back to it.
+                    if m.action.is_continuous() && m.mode == ControlMode::Absolute {
+                        if let Some(v) = m.feedback(&self.config, |_| false) {
+                            self.midi_sent.insert(m.id, v);
+                        }
+                    }
+                }
+                Some(MidiEffect::Macro { id, down }) => {
+                    if let Err(message) = self.macro_key(id, Holder::Midi(m.id), down) {
+                        warn!("MIDI: {message}");
+                        self.broadcast(&Event::Error { message });
+                    }
+                }
+                None => {}
+            }
+        }
+        self.midi_busy += t0.elapsed();
+    }
+
+    /// Send controllers the values that changed: faders, pans, mutes,
+    /// macro buttons' lights.
+    fn send_midi_feedback(&mut self) {
+        let rec = self.recording_active();
+        let lit = |id: MacroId| self.config.macros.iter().find(|m| m.id == id).is_some_and(|m| if m.hold { self.held.contains_key(&id) } else { m.is_on(&self.config, rec) });
+        let mut out = Vec::new();
+        for m in &self.config.midi {
+            if !self.midi.has_output(&m.device) {
+                continue;
+            }
+            let Some(v) = m.feedback(&self.config, &lit) else { continue };
+            if self.midi_sent.get(&m.id) != Some(&v) {
+                out.push((m.device.clone(), m.id, encode(m.control, v), v));
+            }
+        }
+        for (device, id, msg, v) in out {
+            self.midi.send(&device, msg);
+            self.midi_sent.insert(id, v);
+        }
+    }
+
+    fn midi_wanted(&self) -> bool {
+        self.config.features.midi && (!self.config.midi.is_empty() || self.midi_learner.is_some())
     }
 
     fn triggers_on(&self) -> bool {
@@ -792,6 +941,7 @@ impl Server {
             Command::SetAppDevicesPermission { .. } => self.pending_app_device = None,
             Command::SetFeature { feature: Feature::ApiClients, on } => self.other_apps(*on),
             Command::SetFeature { feature: Feature::Hotkeys, .. } | Command::SetProfileHotkey { .. } => self.sync_hotkeys(),
+            Command::SetFeature { feature: Feature::Midi, .. } | Command::AddMidiMapping { .. } | Command::SetMidiMapping { .. } | Command::RemoveMidiMapping { .. } => self.sync_midi(false),
             // Look again soon with the new rules.
             Command::SetProfileAuto { .. } | Command::SetFeature { feature: Feature::AutoProfiles, on: true } => self.last_auto = Instant::now() - Duration::from_secs(10),
             _ => {}
@@ -1106,6 +1256,20 @@ impl Server {
                     self.reply(id, Event::Error { message });
                 }
             }
+            Request::ListMidi => {
+                self.sync_midi(true);
+                let ev = self.midi_event();
+                self.reply(id, ev);
+            }
+            Request::MidiLearn { on } => {
+                if on && !self.config.features.midi {
+                    self.reply(id, Event::Error { message: "MIDI is switched off (Settings → Features)".into() });
+                } else {
+                    self.midi_learner = on.then_some(id);
+                    self.sync_midi(false);
+                    self.broadcast_midi();
+                }
+            }
             Request::PressMacro { id: macro_id, down } => {
                 if let Err(message) = self.macro_key(macro_id, Holder::Client(id), down) {
                     self.reply(id, Event::Error { message });
@@ -1184,6 +1348,9 @@ impl Server {
         let trig = self.trig_busy.saturating_sub(self.trig_reported);
         self.trig_reported = self.trig_busy;
         let watched = self.config.macros.iter().filter(|m| m.trigger.is_some()).count();
+        let midi = self.midi_busy.saturating_sub(self.midi_reported);
+        self.midi_reported = self.midi_busy;
+        let (mapped, open) = (self.config.midi.len(), self.midi.open_count());
         let mut v = vec![
             cost("vst3", Some(Part::Vst3), if !f.vst3 { off() } else if plugins == 0 { "no plugins in use".into() } else { format!("{} running", plural(plugins, "plugin", "plugins")) }),
             cost("network", Some(Part::Network), if !self.config.vban.enabled { off() } else if streams == 0 { "on, no streams".into() } else if in_use == 0 { format!("{} set up, none in use by a channel", plural(streams, "stream", "streams")) } else { format!("{} set up, {in_use} in use", plural(streams, "stream", "streams")) }),
@@ -1193,6 +1360,7 @@ impl Server {
             cost("diagnostics", None, if !f.diagnostics { off() } else { "gathered only while the Diagnostics page is open".into() }),
             cost("auto_profiles", None, if !f.auto_profiles { off() } else if rules == 0 { "no profile switches on its own, so nothing is watched".into() } else { format!("looking at running apps and devices every 2 s for {}", plural(rules, "profile", "profiles")) }),
             cost("level_triggers", None, if !f.level_triggers { off() } else if watched == 0 { "no button has a level trigger, so no levels are read".into() } else { format!("reading levels 50 times a second for {}", plural(watched, "button", "buttons")) }),
+            cost("midi", None, if !f.midi { off() } else if mapped == 0 && self.midi_learner.is_none() { "no controls mapped, so no controller is open".into() } else { format!("{} open for {}; looking for controllers every 2 s", plural(open, "controller", "controllers"), plural(mapped, "mapped control", "mapped controls")) }),
         ];
         // Statistics and the watcher run on the control thread: the time
         // they took.
@@ -1202,6 +1370,7 @@ impl Server {
                 "diagnostics" => c.cpu_pct = share(diag),
                 "auto_profiles" => c.cpu_pct = share(watch),
                 "level_triggers" => c.cpu_pct = share(trig),
+                "midi" => c.cpu_pct = share(midi),
                 _ => {}
             }
         }
@@ -1242,6 +1411,9 @@ impl Server {
             self.other_apps(self.config.features.api_clients);
         }
         self.sync_hotkeys();
+        self.midi_down.clear();
+        self.midi_sent.clear();
+        self.sync_midi(false);
         self.dirty_since = Some(Instant::now());
         self.profile_ui = ui.clone();
         let ev = self.state_event();
@@ -1518,6 +1690,9 @@ impl Server {
         if self.triggers_on() {
             wake = wake.min(self.last_meter_take + TRIGGER_EVERY);
         }
+        if self.midi_wanted() {
+            wake = wake.min(self.last_midi_scan + Duration::from_secs(2));
+        }
         wake
     }
 
@@ -1600,6 +1775,17 @@ impl Server {
             self.last_backup_check = now;
             self.daily_backup();
         }
+        // MIDI: look for controllers plugged in or out every 2 s while any
+        // is wanted; feedback when something changed.
+        if self.midi_wanted() && now >= self.last_midi_scan + Duration::from_secs(2) {
+            self.last_midi_scan = now;
+            self.sync_midi(true);
+        }
+        if self.midi.has_outputs() && (self.rev != self.feedback_rev || self.feedback_due) {
+            self.feedback_rev = self.rev;
+            self.feedback_due = false;
+            self.send_midi_feedback();
+        }
         // Macro sequences whose wait is over; holds and level watches that
         // no longer apply.
         self.resume_runs(now);
@@ -1658,6 +1844,11 @@ impl Server {
                 Ok(Ctl::Gone(id)) => {
                     self.clients.remove(&id);
                     self.let_go_all(|h| h == Holder::Client(id));
+                    if self.midi_learner == Some(id) {
+                        self.midi_learner = None;
+                        self.sync_midi(false);
+                        self.broadcast_midi();
+                    }
                 }
                 Ok(Ctl::Request { id, req }) => self.handle_request(id, req),
                 Ok(Ctl::Engine(EngineEvent::StreamFailed { name, error })) => {
@@ -1678,6 +1869,7 @@ impl Server {
                     self.broadcast(&ev);
                 }
                 Ok(Ctl::Plugin(msg)) => self.on_plugin(msg),
+                Ok(Ctl::Midi { device, msg }) => self.on_midi(&device, msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -1705,6 +1897,7 @@ impl Server {
             }
         }
         self.plugins.shutdown();
+        self.midi.close_all();
         std::thread::sleep(Duration::from_millis(100));
         self.engine.stop();
         self.cables.shutdown();

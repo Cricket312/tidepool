@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use tidepool_dsp::{eq::default_bands, CompressorParams, EqBand, NoiseGateParams, MAX_EQ_BANDS};
 
 use crate::macros::{MacroButton, MacroId, MAX_MACROS};
+use crate::midi::{MidiMapId, MidiMapping, MAX_MAPPINGS};
 use crate::features::{Feature, Features};
 use crate::profiles::{AutoSwitch, ProfileId, Profiles};
 use crate::surround::{BusLayout, SurroundPosition};
@@ -749,6 +750,8 @@ pub struct MixerConfig {
     pub plugin_folders: Vec<String>,
     /// Macro buttons, in display order.
     pub macros: Vec<MacroButton>,
+    /// MIDI controls and what they do (Settings → MIDI).
+    pub midi: Vec<MidiMapping>,
     /// Network audio (VBAN). Off unless switched on.
     pub vban: VbanSettings,
     /// Optional parts that can be switched off (Settings → Features).
@@ -851,6 +854,12 @@ pub enum Command {
     SetMacro { button: MacroButton },
     RemoveMacro { id: MacroId },
     MoveMacro { id: MacroId, to_index: usize },
+    /// Map a MIDI control (its `id` is ignored: a new one is given; refused
+    /// if that control on that controller is mapped already).
+    AddMidiMapping { mapping: MidiMapping },
+    /// Change a mapping (same `id`): what it does, how it moves.
+    SetMidiMapping { mapping: MidiMapping },
+    RemoveMidiMapping { id: MidiMapId },
     /// Network audio (VBAN): the master switch (nothing is sent or received
     /// while it's off), and streams to and from the local network.
     SetVbanEnabled { on: bool },
@@ -1019,6 +1028,7 @@ impl MixerConfig {
             recording: RecordingConfig::default(),
             plugin_folders: Vec::new(),
             macros: Vec::new(),
+            midi: Vec::new(),
             vban: VbanSettings::default(),
             features: Features::default(),
             profiles: Profiles::default(),
@@ -1152,6 +1162,7 @@ impl MixerConfig {
             .chain(self.buses.iter().flat_map(|b| b.effects.iter().map(|e| e.id)))
             .chain(self.presets.ids())
             .chain(self.macros.iter().map(|m| m.id))
+            .chain(self.midi.iter().map(|m| m.id))
             .chain(self.vban.incoming.iter().map(|s| s.id))
             .chain(self.vban.outgoing.iter().map(|s| s.id))
             .max()
@@ -1204,6 +1215,7 @@ impl MixerConfig {
         }
         self.fit_cable_channels();
         self.profiles.sanitize();
+        crate::midi::sanitize(&mut self.midi);
         self.sanitize_effects();
         self.sanitize_presets();
         let targets: Vec<Target> = self.strips.iter().map(|s| Target::Strip(s.id)).chain(self.buses.iter().map(|b| Target::Bus(b.id))).collect();
@@ -1785,6 +1797,34 @@ impl MixerConfig {
                 let m = self.macros.remove(from);
                 let to = to_index.min(self.macros.len());
                 self.macros.insert(to, m);
+            }
+            AddMidiMapping { mapping } => {
+                mapping.check()?;
+                let mapping = MidiMapping { device: mapping.device.trim().to_string(), ..mapping };
+                if self.midi.len() >= MAX_MAPPINGS {
+                    return Err(format!("at most {MAX_MAPPINGS} MIDI mappings"));
+                }
+                if self.midi.iter().any(|m| m.device == mapping.device && m.control == mapping.control) {
+                    return Err(format!("{} on {} already does something: remove that first", mapping.control.label(), mapping.device));
+                }
+                let id = self.alloc_id();
+                self.midi.push(MidiMapping { id, ..mapping });
+            }
+            SetMidiMapping { mapping } => {
+                mapping.check()?;
+                let mapping = MidiMapping { device: mapping.device.trim().to_string(), ..mapping };
+                let at = self.midi.iter().position(|m| m.id == mapping.id).ok_or_else(|| format!("no MIDI mapping {}", mapping.id))?;
+                if self.midi.iter().any(|m| m.id != mapping.id && m.device == mapping.device && m.control == mapping.control) {
+                    return Err(format!("{} on {} already does something else", mapping.control.label(), mapping.device));
+                }
+                self.midi[at] = mapping;
+            }
+            RemoveMidiMapping { id } => {
+                let before = self.midi.len();
+                self.midi.retain(|m| m.id != id);
+                if self.midi.len() == before {
+                    return Err(format!("no MIDI mapping {id}"));
+                }
             }
             ImportPresets { presets: incoming } => {
                 if incoming.is_empty() {

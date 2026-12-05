@@ -1,4 +1,4 @@
-// Settings: appearance, the interface, profiles, optional features, the
+// Settings: appearance, the interface, profiles, MIDI, optional features, the
 // engine, presets, plugin folders, about.
 
 import { ScrollView, AboutSlint } from "std-widgets.slint";
@@ -123,6 +123,31 @@ export global Profiles {
     callback back-up-now();
 }
 
+// Settings → MIDI (midi_ui.rs).
+export struct MidiRow {
+    id: int,
+    control: string,     // "nanoKONTROL2 · CC 0, channel 1"
+    action: string,      // "Mic's level"
+    continuous: bool,    // a fader or knob: it has a mode
+    relative: bool,      // an endless encoder
+}
+
+export global Midi {
+    in property <[MidiRow]> rows;
+    in property <string> devices;
+    in property <string> note;
+    in property <[string]> kinds;
+    in property <int> kind;
+    in property <[string]> targets;
+    in property <int> target;
+    in property <bool> learning;
+    callback kind-set(int);
+    callback target-set(int);
+    callback learn(bool);
+    callback mode-set(int, bool);  // id, relative
+    callback remove(int);
+}
+
 // A yes/no question in a card.
 component Confirm inherits Rectangle {
     in property <string> text;
@@ -185,7 +210,7 @@ component Swatch inherits Rectangle {
 
 export component SettingsPage inherits VerticalLayout {
     spacing: Theme.s4;
-    PageHeader { title: "Settings"; subtitle: "Appearance, the interface, profiles and optional features. Audio settings live on the Audio page."; }
+    PageHeader { title: "Settings"; subtitle: "Appearance, the interface, profiles, MIDI controllers and optional features. Audio settings live on the Audio page."; }
     ScrollView {
         VerticalLayout {
             spacing: Theme.s3;
@@ -484,6 +509,47 @@ export component SettingsPage inherits VerticalLayout {
                             text: "Put back every profile and the setup as they were on " + b.made + "? A backup of how things are now is made first. Cables and permissions stay as they are.";
                         }
                     }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s3;
+                    Text { text: "MIDI"; color: Theme.text; font-size: Theme.f-lg; font-weight: 600; }
+                    Text {
+                        text: "Control levels, pans, mutes and macro buttons from a MIDI controller. Its lights, motor faders and encoder rings follow what Tidepool shows. A controller is opened only while one of its controls is mapped.";
+                        color: Theme.text-3;
+                        font-size: Theme.f-sm;
+                        wrap: word-wrap;
+                    }
+                    Text { text: Midi.devices; color: Theme.text-2; font-size: Theme.f-sm; wrap: word-wrap; }
+                    if Midi.note != "" : Text { text: Midi.note; color: Theme.accent; font-size: Theme.f-sm; wrap: word-wrap; }
+                    for r in Midi.rows : Rectangle {
+                        height: 38px;
+                        border-radius: Theme.r-sm;
+                        background: Theme.card-hover;
+                        HorizontalLayout {
+                            padding-left: Theme.s2;
+                            padding-right: Theme.s1;
+                            spacing: Theme.s2;
+                            // A fixed share, so every row's action starts at the same place.
+                            Text { text: r.control; width: 36%; color: Theme.text-2; font-size: Theme.f-sm; vertical-alignment: center; overflow: elide; }
+                            Text { text: "→  " + r.action; color: Theme.text; font-size: Theme.f-sm; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            if r.continuous : VerticalLayout {
+                                alignment: center;
+                                Dropdown { width: 160px; items: ["Fader or knob", "Endless encoder"]; current: r.relative ? 1 : 0; selected(i) => { Midi.mode-set(r.id, i == 1); } }
+                            }
+                            VerticalLayout { alignment: center; GhostButton { label: "Remove"; min-width: 64px; height: 26px; clicked => { Midi.remove(r.id); } } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Dropdown { width: 200px; items: Midi.kinds; current: Midi.kind; selected(i) => { Midi.kind-set(i); } }
+                        Dropdown { horizontal-stretch: 1; items: Midi.targets; current: Midi.target; selected(i) => { Midi.target-set(i); } }
+                        if !Midi.learning : PrimaryButton { label: "Learn"; clicked => { Midi.learn(true); } }
+                        if Midi.learning : GhostButton { label: "Cancel"; clicked => { Midi.learn(false); } }
+                    }
+                    if Midi.learning : Text { text: "Move a control on your controller: a fader or knob, or press a button."; color: Theme.accent; font-size: Theme.f-sm; wrap: word-wrap; }
                 }
             }
             Card {

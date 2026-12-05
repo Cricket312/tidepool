@@ -11,6 +11,7 @@ pub mod effects;
 pub mod features;
 pub mod ipc;
 pub mod macros;
+pub mod midi;
 pub mod model;
 pub mod presets;
 pub mod profiles;

@@ -35,6 +35,7 @@ mod measure;
 mod plugins;
 mod procstats;
 mod automation;
+mod midi;
 mod profiles;
 mod server;
 mod tray;
@@ -60,7 +61,7 @@ fn attach_parent_console() {
     }
 }
 
-const CLI_FLAGS: [&str; 14] = ["--dump-endpoint", "--probe-exclusive", "--measure-routes", "--play-into", "--record-from", "--set-default", "--probe-output", "--list-devices", "--list-sessions", "--probe-input", "--monitor", "--stats", "--send", "--measure-latency"];
+const CLI_FLAGS: [&str; 15] = ["--list-midi", "--dump-endpoint", "--probe-exclusive", "--measure-routes", "--play-into", "--record-from", "--set-default", "--probe-output", "--list-devices", "--list-sessions", "--probe-input", "--monitor", "--stats", "--send", "--measure-latency"];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -79,6 +80,7 @@ fn main() {
             "--background" => {}
             "--list-devices" => return list_devices(),
             "--list-sessions" => return list_sessions(),
+            "--list-midi" => return list_midi(),
             "--probe-input" => return probe_input(args.get(i + 1).cloned()),
             "--set-default" => return set_default(args.get(i + 1).cloned()),
             "--probe-exclusive" => return probe_exclusive(args.get(i + 1).cloned()),
@@ -99,6 +101,20 @@ fn main() {
         i += 1;
     }
     run_engine(data_dir);
+}
+
+/// The MIDI controllers Windows lists (nothing is opened).
+fn list_midi() {
+    let (ins, outs) = midi::list();
+    for (_, n) in &ins {
+        println!("MIDI in   {n}");
+    }
+    for (_, n) in &outs {
+        println!("MIDI out  {n}");
+    }
+    if ins.is_empty() && outs.is_empty() {
+        println!("no MIDI controllers");
+    }
 }
 
 fn list_devices() {

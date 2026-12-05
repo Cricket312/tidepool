@@ -20,6 +20,7 @@ mod macros_ui;
 mod plugins_ui;
 mod presets_ui;
 mod profiles_ui;
+mod midi_ui;
 mod record_ui;
 mod routing;
 mod view;
@@ -100,6 +101,7 @@ struct App {
     costs: Vec<tidepool_proto::features::FeatureCost>,
     /// Settings → Profiles.
     pu: profiles_ui::ProfileUi,
+    mi: midi_ui::MidiUi,
     /// Commands made in a demo window, applied to its own mix only.
     demo_cmds: RefCell<Vec<Command>>,
     data_dir: Option<String>,
@@ -189,6 +191,7 @@ impl App {
         self.refresh_layout_lists();
         self.refresh_features();
         self.refresh_profiles();
+        self.refresh_midi();
         self.refresh_presets();
         self.refresh_asio();
         self.refresh_vban();
@@ -854,6 +857,8 @@ impl App {
             Event::ProfileUi { ui, .. } => self.on_profile_ui(ui),
             Event::ProfileExport { name, data, .. } => self.on_profile_export(name, data),
             Event::Backups { backups } => self.on_backups(backups),
+            Event::Midi { inputs, learning, .. } => self.on_midi_ports(inputs, learning),
+            Event::MidiLearned { device, control, .. } => self.on_midi_learned(device, control),
             // The window has the factory presets built in.
             Event::FactoryPresets { .. } => {}
             Event::Error { message } => {
@@ -882,6 +887,7 @@ impl App {
                 // Opened on Settings (`--page 5`, or the engine restarted): its backups.
                 if self.page == PAGE_SETTINGS {
                     self.send(Request::ListBackups);
+                    self.send(Request::ListMidi);
                 }
                 if protocol != tidepool_proto::ipc::PROTOCOL_VERSION {
                     if let Some(ui) = self.ui() {
@@ -1143,6 +1149,7 @@ fn main() -> Result<(), slint::PlatformError> {
             look: look::LookState::new(&prefs.look),
             costs: Vec::new(),
             pu: Default::default(),
+            mi: Default::default(),
             demo_cmds: RefCell::new(Vec::new()),
             prefs,
             data_dir,
@@ -1157,6 +1164,7 @@ fn main() -> Result<(), slint::PlatformError> {
     layout::connect(&ui);
     features_ui::connect(&ui);
     profiles_ui::connect(&ui);
+    midi_ui::connect(&ui);
 
     // Developer flags for scripted screenshots and testing (not user-facing):
     // --dev-page N, --dev-select strip:ID|bus:ID, --dev-tab N, --dev-menu ID,
@@ -1740,6 +1748,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 PAGE_SETTINGS => {
                     a.send(Request::GetCosts);
                     a.send(Request::ListBackups);
+                    a.send(Request::ListMidi);
                 }
                 _ => {}
             }

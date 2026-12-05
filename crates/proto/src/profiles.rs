@@ -283,6 +283,7 @@ impl MixerConfig {
             .flat_map(|s| std::iter::once(s.id).chain(effects(&s.effects)))
             .chain(self.buses.iter().flat_map(|b| std::iter::once(b.id).chain(effects(&b.effects))))
             .chain(self.macros.iter().map(|m| m.id))
+            .chain(self.midi.iter().map(|m| m.id))
             .chain(self.vban.incoming.iter().map(|s| s.id))
             .chain(self.vban.outgoing.iter().map(|s| s.id))
             .collect()

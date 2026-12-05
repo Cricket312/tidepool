@@ -102,6 +102,12 @@ pub enum Request {
     RestartAudio,
     /// Stop the engine process (UI "Exit" / tray "Exit").
     Shutdown,
+    /// The MIDI controllers Windows lists (answered with `midi`).
+    ListMidi,
+    /// Learn a control: while on, every controller is open, and the next
+    /// control moved comes back to this client as `midi_learned` (then
+    /// learning stops). Off: stop waiting.
+    MidiLearn { on: bool },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -132,6 +138,11 @@ pub enum Event {
     ProfileExport { profile: ProfileId, name: String, data: String },
     /// Reply to `list_backups`, `back_up_now` and `restore_backup`, newest first.
     Backups { backups: Vec<BackupInfo> },
+    /// MIDI controllers: reply to `list_midi`, and sent to everyone when
+    /// they change (plugged in, opened, learning started or stopped).
+    Midi { inputs: Vec<MidiPort>, outputs: Vec<MidiPort>, learning: bool },
+    /// The control moved while learning (to the client that asked).
+    MidiLearned { device: String, control: crate::midi::MidiControl, value: u16 },
     Error { message: String },
     /// Ask a connected window to show itself (tray "Open mixer").
     Activate,
@@ -252,6 +263,18 @@ pub struct ProfileStatus {
     pub id: ProfileId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey_error: Option<String>,
+}
+
+/// A MIDI input or output (`midi`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct MidiPort {
+    pub name: String,
+    /// Tidepool has it open (a mapping uses it, or learning).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// Why it couldn't be opened (another app has it...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// A backup (`list_backups`).

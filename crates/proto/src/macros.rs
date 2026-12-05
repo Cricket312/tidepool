@@ -205,6 +205,7 @@ impl MacroAction {
                 }
                 Command::SetDefaultsPermission { .. } | Command::SetAppDevicesPermission { .. } => Err("a macro can't give or take permissions".into()),
                 Command::ImportPresets { .. } => Err("a macro can't import presets".into()),
+                Command::AddMidiMapping { .. } | Command::SetMidiMapping { .. } | Command::RemoveMidiMapping { .. } => Err("a macro can't change MIDI mappings".into()),
                 Command::SetProfileName { .. } | Command::SetProfileAuto { .. } | Command::SetProfileHotkey { .. } => {
                     Err("a macro can't change profiles (it can switch to one)".into())
                 }

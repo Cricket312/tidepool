@@ -22,6 +22,8 @@ pub enum Holder {
     Client(ClientId),
     Hotkey,
     Trigger,
+    /// A MIDI mapping's control.
+    Midi(tidepool_proto::midi::MidiMapId),
 }
 
 /// A button's actions being run: the rest of them, after a wait.
