@@ -4,7 +4,7 @@
 //! from the rest of the window: the Record and Diagnostics pages, plugin
 //! scanning, hotkey notes.
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 use tidepool_proto::features::{Feature, FeatureCost};
 use tidepool_proto::model::{Command, MixerConfig};
 
@@ -93,7 +93,7 @@ impl App {
                 FeatureRow { key: (*key).into(), title: (*title).into(), hint: (*hint).into(), cost: cost_text(on, cost, engine).into(), on }
             })
             .collect();
-        f.set_rows(ModelRc::new(VecModel::from(rows)));
+        f.set_rows(crate::reuse_model(f.get_rows(), rows));
         f.set_vst3(cfg.features.vst3);
         f.set_recording(cfg.features.recording);
         f.set_hotkeys(cfg.features.hotkeys);

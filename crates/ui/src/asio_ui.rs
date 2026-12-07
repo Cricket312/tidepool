@@ -2,7 +2,7 @@
 //! GPLv3 module; builds without it say so), its buffer size, and channel
 //! choices for strips and buses that use its inputs and outputs.
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 use tidepool_proto::model::{AsioSettings, BusOutput, Command, InputChannels, OutputChannels, StripSource};
 
 use crate::channels_ui;
@@ -70,7 +70,7 @@ impl App {
         let mut items = vec![SharedString::from("Off")];
         items.extend(drivers.iter().map(|d| SharedString::from(d.as_str())));
         store.set_asio_built(built);
-        store.set_asio_items(ModelRc::new(VecModel::from(items)));
+        store.set_asio_items(crate::reuse_model(store.get_asio_items(), items));
         store.set_asio_current(settings.and_then(|s| drivers.iter().position(|d| *d == s.driver)).map_or(0, |i| i as i32 + 1));
         let rate = if self.status.sample_rate > 0 { self.status.sample_rate } else { 48_000 };
         let buffers: Vec<SharedString> = BUFFERS
@@ -80,7 +80,7 @@ impl App {
                 Some(f) => format!("{f} frames ({:.1} ms)", *f as f32 * 1000.0 / rate as f32).into(),
             })
             .collect();
-        store.set_asio_buffer_items(ModelRc::new(VecModel::from(buffers)));
+        store.set_asio_buffer_items(crate::reuse_model(store.get_asio_buffer_items(), buffers));
         store.set_asio_buffer_current(BUFFERS.iter().position(|b| *b == settings.and_then(|s| s.buffer_frames)).unwrap_or(0) as i32);
         store.set_asio_note(note(built, settings, st, rate).into());
     }

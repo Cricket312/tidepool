@@ -1,6 +1,6 @@
 //! Settings → Presets: the user's presets, import and export.
 
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::ComponentHandle;
 use tidepool_proto::model::{Command, MixerConfig};
 use tidepool_proto::presets::{PresetFile, PresetLibrary};
 
@@ -48,7 +48,7 @@ impl App {
         let store = ui.global::<Store>();
         let Some(cfg) = &self.config else { return };
         store.set_presets_summary(summary(&cfg.presets).into());
-        store.set_preset_rows(ModelRc::new(VecModel::from(preset_rows(&cfg.presets))));
+        store.set_preset_rows(crate::reuse_model(store.get_preset_rows(), preset_rows(&cfg.presets)));
         store.set_presets_note(self.presets_note.clone().into());
     }
 

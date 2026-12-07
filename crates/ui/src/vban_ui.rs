@@ -2,7 +2,7 @@
 //! incoming and outgoing streams, and adding them (checked here first, so
 //! a mistyped address is explained before anything is sent).
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 use tidepool_proto::model::Command;
 use tidepool_proto::vban::{check_address, check_name, VbanFormat, VbanSettings};
 
@@ -47,8 +47,8 @@ impl App {
             .iter()
             .map(|s| PresetRow { id: s.id as i32, name: s.name.clone().into(), what: format!("to {}:{}, {}", s.to, s.port, s.format.label()).into() })
             .collect();
-        store.set_vban_in_rows(ModelRc::new(VecModel::from(ins)));
-        store.set_vban_out_rows(ModelRc::new(VecModel::from(outs)));
+        store.set_vban_in_rows(crate::reuse_model(store.get_vban_in_rows(), ins));
+        store.set_vban_out_rows(crate::reuse_model(store.get_vban_out_rows(), outs));
     }
 }
 

@@ -257,3 +257,21 @@ Same method as Phase 4 (a display-only `--dev-demo-mix` window, 10 wheel steps p
 A tile is 256 KB at 100 % scale (576 KB at 150 %), and only tiles with a cable in them are kept: at most a window's worth. Keeping a ring of tiles around the view for scrolling back saved little (1.9 % and 4.4 % while scrolling) for about 1 MB more, so tiles out of view are dropped.
 
 Found on the way: a flat cable (between boxes at the same height) was drawn about a quarter shorter than it is, centred between the ports, because Slint shrinks a path to keep its stroke inside the path's box, and a flat cable's box is only a few pixels tall. The tiles draw cables exactly; the selected and dragged cables now use `fit: preserve`.
+
+**Time from a click or a fader move to the screen.** A test window against a scratch engine (`TIDEPOOL_INSTANCE=test`: 32 test-tone inputs, 4 outputs with no device, so silent). A probe posts mouse messages to that window only and watches one pixel of the window's own drawing (the fader's thumb, the mute button) until it changes: 30–40 tries 300 ms apart, after 10 warm-up moves, and 200 moves 10 ms apart for a continuous drag. Same window size and scale as above.
+
+| | Before | After |
+|---|---|---|
+| Fader move to the window's pixels (median, 90th percentile) | 10.2 ms, 11.3 ms | 3.3–3.9 ms, 4.5 ms |
+| Mute click (shown once the engine confirms it) | 10.8 ms, 11.4 ms | 4.0–4.9 ms, 5.5 ms |
+| Same two with a strip selected (inspector open) | | 3.2 ms and 4.0 ms |
+| Continuous drag | | 2.7 ms; every move drawn (about 65 a second); 16–17 % of one core (cycle counter) |
+| Drawing the frame after a move (median, timing switch on) | 6.2 ms | 2.5 ms |
+
+Cause: every fader move sends a command, and the engine's reply makes the window refresh everything that shows the mix. The window built each list (strips, the sidebar, the inspector's bands and controls, compact-mode lists and others) as a new list every time, even when nothing in it had changed, and Slint compares lists by identity, so each move rebuilt and redrew all 32 strips with their route buttons. Now a list that keeps its length is updated in place, row by row, so only rows that changed are touched (`reuse_model` in the window's `main.rs`), and each strip keeps its route-button list. With the timing switch on, the first three moves after the window opened took 30–38 ms, then 5–7 ms; the cause wasn't looked into (the other runs start after the warm-up).
+
+After the window has drawn, Windows' compositor shows the frame at the screen's next refresh (up to 16.7 ms later at 60 Hz) plus the display's own lag. That part isn't measured here and is the same for every app.
+
+**To the audio.** The window → engine → window round trip takes about 0.5 ms (timing switch on). The engine hands the change to the audio thread, which applies it at the start of its next block (up to 5 ms with the engine's 5 ms period). The block then goes through the output queue: 11 ms to the headphones with the Low queue, 16 ms with Standard (table above). So a fader move starts to be heard about 11–16 ms after the move (Low queue), and the gain then glides to its new level over 15 ms so the move doesn't click. Not measured with sound (that would be audible); composed from the measured parts.
+
+`TIDEPOOL_DEV_TIMING=1` makes the window print how long each config refresh takes, part by part, and timestamps for pointer input, fader callbacks, engine replies and the start and end of each frame (microseconds since 1970, to line up with outside tools). Its writes slow the window down: with it on, a fader move took about 6 ms instead of 3.3 ms. So latency and CPU are measured with it off, and it is used to see where the time goes.

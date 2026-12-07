@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use tidepool_proto::ipc::{DeviceInfo, Flow};
 use tidepool_proto::model::{BusConfig, BusOutput, Command, MixMinus, MixerConfig, StripConfig, FADER_OFF_DB, MAX_ROUTE_DELAY_MS};
 
@@ -155,9 +155,9 @@ impl App {
                 )),
             })
             .collect();
-        store.set_mx_cols(ModelRc::new(VecModel::from(cols)));
-        store.set_mx_rows(ModelRc::new(VecModel::from(rows)));
-        store.set_mx_send_rows(ModelRc::new(VecModel::from(send_rows)));
+        store.set_mx_cols(crate::reuse_model(store.get_mx_cols(), cols));
+        store.set_mx_rows(crate::reuse_model(store.get_mx_rows(), rows));
+        store.set_mx_send_rows(crate::reuse_model(store.get_mx_send_rows(), send_rows));
         let (section, row, col) = self.focus_cell(cfg).map(|(s, r, c)| (s, r as i32, c as i32)).unwrap_or((1, -1, -1));
         store.set_mx_focus_section(section);
         store.set_mx_focus_row(row);
@@ -680,21 +680,11 @@ impl App {
         }
         let width = lay.nodes.iter().map(|n| n.x + NODE_W).fold(0.0, f32::max) + MARGIN;
         let height = lay.nodes.iter().map(|n| n.y + NODE_H).fold(0.0, f32::max) + MARGIN;
-        // Update boxes in place when the set is the same: a box being dragged
-        // must keep its element (and its pointer grab).
-        let current = store.get_pb_nodes();
-        match current.as_any().downcast_ref::<VecModel<PbNode>>() {
-            Some(m) if m.row_count() == nodes.len() => {
-                for (i, n) in nodes.into_iter().enumerate() {
-                    if m.row_data(i).as_ref() != Some(&n) {
-                        m.set_row_data(i, n);
-                    }
-                }
-            }
-            _ => store.set_pb_nodes(ModelRc::new(VecModel::from(nodes))),
-        }
+        // Boxes update in place when the count is the same: a box being
+        // dragged must keep its element (and its pointer grab).
+        store.set_pb_nodes(crate::reuse_model(store.get_pb_nodes(), nodes));
         store.set_pb_sel_wire(sel_wire);
-        store.set_pb_labels(ModelRc::new(VecModel::from(labels)));
+        store.set_pb_labels(crate::reuse_model(store.get_pb_labels(), labels));
         store.set_pb_width(width);
         store.set_pb_height(height);
         self.pb_tiles.set_inks(inks, (width, height));

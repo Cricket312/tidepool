@@ -123,6 +123,50 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.borrow_mut().as_mut().map(f))
 }
 
+/// Development timing (`TIDEPOOL_DEV_TIMING=1`): how long a piece of work
+/// took, with its parts, and marks for input, drawing and engine replies,
+/// printed to stderr. Off, it costs one clock read per use. On, the writes
+/// slow the window down (a fader move took about twice as long), so measure
+/// latency and CPU with it off and use it for where the time goes.
+struct Laps {
+    start: std::time::Instant,
+    last: std::time::Instant,
+    parts: Vec<(&'static str, Duration)>,
+}
+
+impl Laps {
+    fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("TIDEPOOL_DEV_TIMING").is_some())
+    }
+    fn start() -> Self {
+        let now = std::time::Instant::now();
+        Laps { start: now, last: now, parts: Vec::new() }
+    }
+    fn lap(&mut self, what: &'static str) {
+        if Self::on() {
+            let now = std::time::Instant::now();
+            self.parts.push((what, now - self.last));
+            self.last = now;
+        }
+    }
+    /// A point in time, in microseconds since 1970 (the precise system
+    /// clock, so outside tools can line their own times up with it).
+    fn mark(what: &str) {
+        if Self::on() {
+            let us = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0);
+            eprintln!("{what} at {us}");
+        }
+    }
+    fn done(self, what: &str) {
+        if Self::on() {
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            let parts: Vec<String> = self.parts.iter().filter(|p| p.1 >= Duration::from_micros(200)).map(|(n, d)| format!("{n} {:.2}", ms(*d))).collect();
+            eprintln!("{what}: {:.2} ms ({})", ms(self.start.elapsed()), parts.join(", "));
+        }
+    }
+}
+
 /// Like with_app, for callbacks that can fire while the app is in use (a
 /// component's init during a refresh): then it runs just after.
 fn with_app_soon(f: impl FnOnce(&mut App) + 'static) {
@@ -208,27 +252,49 @@ impl App {
     }
 
     fn config_changed(&mut self) {
+        let mut t = Laps::start();
         self.refresh_layout_lists();
+        t.lap("layout lists");
         self.refresh_features();
+        t.lap("features");
         self.refresh_profiles();
+        t.lap("profiles");
         self.refresh_midi();
+        t.lap("midi");
         self.refresh_apps();
+        t.lap("apps");
         self.refresh_presets();
+        t.lap("presets");
         self.refresh_asio();
+        t.lap("asio");
         self.refresh_vban();
+        t.lap("vban");
         self.refresh_plugins_ui();
+        t.lap("plugins");
         self.refresh_macros();
+        t.lap("macros");
         self.refresh_record();
+        t.lap("record");
         self.refresh_mixer();
+        t.lap("mixer");
         // The routing page rebuilds only while open (a big mix takes ~20 ms).
         if self.page == PAGE_ROUTING {
             self.refresh_routing();
+            t.lap("routing");
         }
+        t.done("config changed");
     }
 
     fn refresh_mixer(&mut self) {
         let Some(cfg) = &self.config else { return };
-        let strips: Vec<StripData> = cfg.strips.iter().map(|s| view::strip_data(s, cfg, &self.devices)).collect();
+        let mut strips: Vec<StripData> = cfg.strips.iter().map(|s| view::strip_data(s, cfg, &self.devices)).collect();
+        // Keep each strip's route list when its buttons are unchanged, so
+        // the row compares equal and isn't rebuilt.
+        for (i, s) in strips.iter_mut().enumerate() {
+            if let Some(old) = self.strips.row_data(i) {
+                s.routes = reuse_model(old.routes, s.routes.iter().collect());
+            }
+        }
         let bus_ok = |name: &str| self.status.outputs.iter().any(|o| o.ok && o.name.starts_with(name));
         let buses: Vec<BusData> = cfg
             .buses
@@ -295,7 +361,7 @@ impl App {
             store.set_eq_on(eq.enabled);
             store.set_eq_curve(curve.into());
             store.set_eq_fill(fill.into());
-            store.set_bands(ModelRc::new(VecModel::from(view::band_handles(bands))));
+            store.set_bands(reuse_model(store.get_bands(), view::band_handles(bands)));
             store.set_selected_band(band as i32);
             if let Some(b) = bands.get(band) {
                 store.set_band_type(view::kind_index(b.kind));
@@ -305,7 +371,7 @@ impl App {
                     params.push(view::param("band.gain", "Gain", b.gain_db, scales::EQ_GAIN, 0.0, view::db_text(b.gain_db), true));
                 }
                 params.push(view::param("band.q", "Q", b.q, scales::Q, 0.707, format!("{:.2}", b.q), false));
-                store.set_band_params(ModelRc::new(VecModel::from(params)));
+                store.set_band_params(reuse_model(store.get_band_params(), params));
             }
             self.band = band;
         }
@@ -315,24 +381,24 @@ impl App {
                 let gate = s.gate_view();
                 let g = gate.params;
                 store.set_gate_on(gate.enabled);
-                store.set_gate_params(ModelRc::new(VecModel::from(vec![
+                store.set_gate_params(reuse_model(store.get_gate_params(), vec![
                     view::param("gate.threshold", "Threshold", g.threshold_db, scales::GATE_THRESH, -45.0, view::db_text(g.threshold_db), false),
                     view::param("gate.range", "Range", g.range_db, scales::GATE_RANGE, 80.0, format!("{:.0} dB", g.range_db), false),
                     view::param("gate.attack", "Attack", g.attack_ms, scales::GATE_ATTACK, 1.0, view::ms_text(g.attack_ms), false),
                     view::param("gate.hold", "Hold", g.hold_ms, scales::GATE_HOLD, 80.0, view::ms_text(g.hold_ms), false),
                     view::param("gate.release", "Release", g.release_ms, scales::RELEASE, 150.0, view::ms_text(g.release_ms), false),
-                ])));
+                ]));
                 let comp = s.comp_view();
                 let c = comp.params;
                 store.set_comp_on(comp.enabled);
-                store.set_comp_params(ModelRc::new(VecModel::from(vec![
+                store.set_comp_params(reuse_model(store.get_comp_params(), vec![
                     view::param("comp.threshold", "Threshold", c.threshold_db, scales::COMP_THRESH, -18.0, view::db_text(c.threshold_db), false),
                     view::param("comp.ratio", "Ratio", c.ratio, scales::RATIO, 3.0, format!("{:.1}:1", c.ratio), false),
                     view::param("comp.knee", "Knee", c.knee_db, scales::KNEE, 6.0, format!("{:.0} dB", c.knee_db), false),
                     view::param("comp.attack", "Attack", c.attack_ms, scales::COMP_ATTACK, 10.0, view::ms_text(c.attack_ms), false),
                     view::param("comp.release", "Release", c.release_ms, scales::RELEASE, 120.0, view::ms_text(c.release_ms), false),
                     view::param("comp.makeup", "Makeup", c.makeup_db, scales::MAKEUP, 0.0, view::db_text(c.makeup_db), false),
-                ])));
+                ]));
                 // Routing tab: every bus this strip reaches (own routes and
                 // automatic mix-minus sends).
                 let rows: Vec<RouteRow> = cfg
@@ -354,8 +420,8 @@ impl App {
                         position: SurroundPosition::ALL.iter().position(|p| *p == r.position).unwrap_or(0) as i32,
                     })
                     .collect();
-                store.set_route_rows(ModelRc::new(VecModel::from(rows)));
-                store.set_route_positions(ModelRc::new(VecModel::from(SurroundPosition::ALL.iter().map(|p| SharedString::from(p.label())).collect::<Vec<_>>())));
+                store.set_route_rows(reuse_model(store.get_route_rows(), rows));
+                store.set_route_positions(reuse_model(store.get_route_positions(), SurroundPosition::ALL.iter().map(|p| SharedString::from(p.label())).collect::<Vec<_>>()));
                 let path = self.status.inputs.iter().find(|st| st.name.starts_with(&s.name) && st.ok).map(|st| st.latency_ms);
                 store.set_route_hint(
                     format!(
@@ -385,7 +451,7 @@ impl App {
                         }
                     })
                     .collect();
-                store.set_bus_sends(ModelRc::new(VecModel::from(sends)));
+                store.set_bus_sends(reuse_model(store.get_bus_sends(), sends));
                 store.set_mm_on(b.mix_minus.is_some());
                 let excluded = b.mix_minus.as_ref().map(|m| m.exclude.clone()).unwrap_or_default();
                 let mm: Vec<MmRow> = cfg
@@ -398,12 +464,12 @@ impl App {
                         included: !excluded.contains(&s.id),
                     })
                     .collect();
-                store.set_mm_strips(ModelRc::new(VecModel::from(mm)));
+                store.set_mm_strips(reuse_model(store.get_mm_strips(), mm));
                 store.set_bus_delay_norm((b.delay_ms / MAX_BUS_DELAY_MS).sqrt());
                 store.set_bus_delay_text(if b.delay_ms <= 0.0 { "No delay".into() } else { format!("{:.1} ms", b.delay_ms).into() });
                 store.set_bus_mono(b.mono);
                 store.set_bus_align(b.align_inputs);
-                store.set_bus_layouts(ModelRc::new(VecModel::from(BusLayout::ALL.iter().map(|l| SharedString::from(l.label())).collect::<Vec<_>>())));
+                store.set_bus_layouts(reuse_model(store.get_bus_layouts(), BusLayout::ALL.iter().map(|l| SharedString::from(l.label())).collect::<Vec<_>>()));
                 store.set_bus_layout(BusLayout::ALL.iter().position(|l| *l == b.layout).unwrap_or(0) as i32);
                 store.set_bus_surround(!b.layout.is_stereo());
                 store.set_bus_route_hint(
@@ -501,8 +567,8 @@ impl App {
         let store = ui.global::<Store>();
         let inputs = self.input_choices();
         let outputs = self.output_choices();
-        store.set_input_items(ModelRc::new(VecModel::from(inputs.iter().map(|(n, _)| SharedString::from(n.as_str())).collect::<Vec<_>>())));
-        store.set_output_items(ModelRc::new(VecModel::from(outputs.iter().map(|(n, _)| SharedString::from(n.as_str())).collect::<Vec<_>>())));
+        store.set_input_items(reuse_model(store.get_input_items(), inputs.iter().map(|(n, _)| SharedString::from(n.as_str())).collect::<Vec<_>>()));
+        store.set_output_items(reuse_model(store.get_output_items(), outputs.iter().map(|(n, _)| SharedString::from(n.as_str())).collect::<Vec<_>>()));
         let mut in_status = self.status.inputs.iter();
         let strip_rows: Vec<DevRow> = cfg
             .strips
@@ -614,9 +680,9 @@ impl App {
                 }
             })
             .collect();
-        store.set_strip_devs(ModelRc::new(VecModel::from(strip_rows)));
-        store.set_bus_devs(ModelRc::new(VecModel::from(bus_rows)));
-        store.set_rate_items(ModelRc::new(VecModel::from(vec![SharedString::from("44.1 kHz"), "48 kHz".into(), "96 kHz".into()])));
+        store.set_strip_devs(reuse_model(store.get_strip_devs(), strip_rows));
+        store.set_bus_devs(reuse_model(store.get_bus_devs(), bus_rows));
+        store.set_rate_items(reuse_model(store.get_rate_items(), vec![SharedString::from("44.1 kHz"), "48 kHz".into(), "96 kHz".into()]));
         store.set_rate_current(RATES.iter().position(|r| *r == cfg.engine.sample_rate).map(|i| i as i32).unwrap_or(-1));
         store.set_low_latency(cfg.engine.low_latency);
         store.set_output_latency(match cfg.engine.output_latency {
@@ -658,7 +724,7 @@ impl App {
                 }
             })
             .collect();
-        store.set_cables(ModelRc::new(VecModel::from(cable_rows)));
+        store.set_cables(reuse_model(store.get_cables(), cable_rows));
         store.set_cables_available(self.status.cables_unavailable.is_none() && vd.cables.len() < MAX_CABLES);
         store.set_cables_note(
             self.status
@@ -723,7 +789,7 @@ impl App {
                 hint: s.error.clone().unwrap_or_else(|| format!("period {} frames · {:.1} ms", s.period_frames, s.latency_ms)).into(),
             })
             .collect();
-        store.set_streams(ModelRc::new(VecModel::from(streams)));
+        store.set_streams(reuse_model(store.get_streams(), streams));
     }
 
     fn refresh_sessions(&mut self) {
@@ -732,7 +798,8 @@ impl App {
         let targets: Vec<&DeviceInfo> = self.devices.iter().filter(|d| d.flow == Flow::Render).collect();
         let mut items = vec![SharedString::from("Windows default")];
         items.extend(targets.iter().map(|d| SharedString::from(d.name.as_str())));
-        ui.global::<Store>().set_app_device_items(ModelRc::new(VecModel::from(items)));
+        let store = ui.global::<Store>();
+        store.set_app_device_items(reuse_model(store.get_app_device_items(), items));
         let mut rows: Vec<SessionData> = self
             .sessions
             .iter()
@@ -755,7 +822,8 @@ impl App {
             })
             .collect();
         rows.sort_by(|a, b| b.active.cmp(&a.active).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-        ui.global::<Store>().set_sessions(ModelRc::new(VecModel::from(rows)));
+        let store = ui.global::<Store>();
+        store.set_sessions(reuse_model(store.get_sessions(), rows));
     }
 
     fn show_stats(&mut self, s: EngineStats) {
@@ -793,6 +861,7 @@ impl App {
                 self.config_changed();
             }
             Event::Applied { rev, command } => {
+                Laps::mark("applied");
                 if self.demo {
                     return;
                 }
@@ -1062,6 +1131,25 @@ fn set_row_if_changed<T: Clone + PartialEq + 'static>(model: &VecModel<T>, i: us
     }
 }
 
+/// The model to show `items`: the current one, updated in place, when the
+/// row count is unchanged. A new model rebuilds and redraws every row of
+/// each list showing it, even when nothing changed (models compare by
+/// identity), and ends a drag on any of its sliders; a setter given the same
+/// model does nothing. So a config change (every fader move sends one) only
+/// touches the rows that really changed.
+pub(crate) fn reuse_model<T: Clone + PartialEq + 'static>(cur: ModelRc<T>, items: Vec<T>) -> ModelRc<T> {
+    if cur.row_count() == items.len() {
+        if let Some(vm) = cur.as_any().downcast_ref::<VecModel<T>>() {
+            sync_model(vm, items);
+            return cur;
+        }
+        if items.iter().enumerate().all(|(i, it)| cur.row_data(i).as_ref() == Some(it)) {
+            return cur;
+        }
+    }
+    ModelRc::new(VecModel::from(items))
+}
+
 fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: Vec<T>) {
     if model.row_count() == items.len() {
         for (i, it) in items.into_iter().enumerate() {
@@ -1109,11 +1197,11 @@ fn main() -> Result<(), slint::PlatformError> {
     store.set_buses(buses.clone().into());
     store.set_bus_meters(bus_meters.clone().into());
     store.set_bus_limiting(bus_limiting.clone().into());
-    store.set_channel_colors(ModelRc::new(VecModel::from(
+    store.set_channel_colors(reuse_model(store.get_channel_colors(), 
         tidepool_proto::model::CHANNEL_COLORS.iter().map(|c| view::color(c)).collect::<Vec<_>>(),
-    )));
-    store.set_band_types(ModelRc::new(VecModel::from(view::FILTER_NAMES.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>())));
-    store.set_meter_rate_items(ModelRc::new(VecModel::from(METER_RATES.iter().map(|r| SharedString::from(format!("{r} Hz"))).collect::<Vec<_>>())));
+    ));
+    store.set_band_types(reuse_model(store.get_band_types(), view::FILTER_NAMES.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()));
+    store.set_meter_rate_items(reuse_model(store.get_meter_rate_items(), METER_RATES.iter().map(|r| SharedString::from(format!("{r} Hz"))).collect::<Vec<_>>()));
     store.set_meter_rate_current(METER_RATES.iter().position(|r| *r == prefs.meter_hz).unwrap_or(1) as i32);
 
     // Connection: events and status are marshalled onto the UI thread.
@@ -1332,6 +1420,7 @@ fn main() -> Result<(), slint::PlatformError> {
         with_app(|a| a.cmd(Command::SetPan { strip: id as u32, pan: ((n * 2.0 - 1.0) * 100.0).round() / 100.0 }));
     });
     store.on_strip_fader(|id, db| {
+        Laps::mark("fader");
         with_app(|a| a.cmd(Command::SetFader { strip: id as u32, db: if db <= -80.0 { -80.0 } else { (db * 10.0).round() / 10.0 } }));
     });
     store.on_strip_toggle(|id, what| {
@@ -1822,4 +1911,38 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     ui.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuse_model_keeps_the_model_and_updates_rows_in_place() {
+        let cur: ModelRc<i32> = ModelRc::new(VecModel::from(vec![1, 2, 3]));
+        // Same rows: the same model, so a setter does nothing.
+        assert!(reuse_model(cur.clone(), vec![1, 2, 3]) == cur);
+        // Same count, one row changed: still the same model, row updated.
+        let kept = reuse_model(cur.clone(), vec![1, 5, 3]);
+        assert!(kept == cur);
+        assert_eq!(cur.iter().collect::<Vec<_>>(), vec![1, 5, 3]);
+        // Another count: a new model.
+        let grown = reuse_model(cur.clone(), vec![1, 5, 3, 4]);
+        assert!(grown != cur);
+        assert_eq!(grown.iter().collect::<Vec<_>>(), vec![1, 5, 3, 4]);
+        // An empty default model and an empty list: nothing to change.
+        let empty = ModelRc::<i32>::default();
+        assert!(reuse_model(empty.clone(), vec![]) == empty);
+    }
+
+    #[test]
+    fn unchanged_strip_routes_compare_equal() {
+        let routes = |on: bool| vec![RouteData { bus_id: 1, label: "A1".into(), on, color: Default::default() }];
+        let old: ModelRc<RouteData> = ModelRc::new(VecModel::from(routes(true)));
+        let fresh: ModelRc<RouteData> = ModelRc::new(VecModel::from(routes(true)));
+        // A freshly built list never equals the old one (models compare by
+        // identity), which used to rebuild every strip on each change.
+        assert!(fresh != old);
+        assert!(reuse_model(old.clone(), fresh.iter().collect()) == old);
+    }
 }

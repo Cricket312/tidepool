@@ -3,7 +3,7 @@
 //! which ones an output bus plays into (a pair, or any channels per side).
 //! "Custom…" opens a grid of left/right switches, one column per channel.
 
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::ComponentHandle;
 use tidepool_proto::ipc::Flow;
 use tidepool_proto::model::{BusOutput, Command, InputChannels, OutputChannels, StripSource};
 
@@ -136,7 +136,7 @@ impl App {
             .into(),
         );
         let cells: Vec<ChanCell> = (0..n.min(32)).map(|c| ChanCell { label: (c + 1).to_string().into(), l: l >> c & 1 != 0, r: r >> c & 1 != 0 }).collect();
-        store.set_chan_cells(ModelRc::new(VecModel::from(cells)));
+        store.set_chan_cells(crate::reuse_model(store.get_chan_cells(), cells));
     }
 }
 

@@ -2,7 +2,7 @@
 //! a plugin effect's state, own window and parameters in the Effects tab,
 //! and the plugin folders and scan on the Settings page.
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString};
 use tidepool_proto::effects::{plugin_param_key, Effect, EffectKind, PluginParams};
 use tidepool_proto::ipc::{PluginEntry, PluginList, PluginParam, PluginRun, PluginStatus, Request};
 use tidepool_proto::model::Command;
@@ -136,7 +136,7 @@ impl App {
         };
         store.set_fx_plugin_note(note.into());
         let rows = st.map(param_rows).unwrap_or_default();
-        store.set_fx_params(ModelRc::new(VecModel::from(rows)));
+        store.set_fx_params(crate::reuse_model(store.get_fx_params(), rows));
     }
 
     /// The "Add a VST3 plugin" picker and the Settings card.
@@ -146,7 +146,7 @@ impl App {
         let list = &self.plugin_list;
         store.set_plug_picking(self.plug_picking);
         store.set_plug_scanning(list.scanning);
-        store.set_plug_choices(ModelRc::new(VecModel::from(list.plugins.iter().map(|e| SharedString::from(choice_label(e))).collect::<Vec<_>>())));
+        store.set_plug_choices(crate::reuse_model(store.get_plug_choices(), list.plugins.iter().map(|e| SharedString::from(choice_label(e))).collect::<Vec<_>>()));
         let note = if list.scanning {
             "Looking for plugins…".to_string()
         } else if list.scanned_at == 0 {
@@ -161,10 +161,10 @@ impl App {
         let standard = if list.folders.is_empty() { "the standard VST3 folders".to_string() } else { list.folders.join("; ") };
         store.set_plug_folders_text(format!("Looks in {standard}.").into());
         let extra = self.config.as_ref().map(|c| c.plugin_folders.clone()).unwrap_or_default();
-        store.set_plug_extra_folders(ModelRc::new(VecModel::from(
+        store.set_plug_extra_folders(crate::reuse_model(store.get_plug_extra_folders(), 
             extra.iter().enumerate().map(|(i, f)| PresetRow { id: i as i32, name: f.clone().into(), what: SharedString::default() }).collect::<Vec<_>>(),
-        )));
-        store.set_plug_problems(ModelRc::new(VecModel::from(
+        ));
+        store.set_plug_problems(crate::reuse_model(store.get_plug_problems(), 
             list.problems
                 .iter()
                 .map(|p| PresetRow {
@@ -173,7 +173,7 @@ impl App {
                     what: p.error.clone().into(),
                 })
                 .collect::<Vec<_>>(),
-        )));
+        ));
     }
 
     /// Open the picker ("VST3 plugin…" in "Add effect"); scans first if

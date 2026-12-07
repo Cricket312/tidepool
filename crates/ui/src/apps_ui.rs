@@ -101,7 +101,7 @@ impl App {
                 }
             })
             .collect();
-        g.set_rows(ModelRc::new(VecModel::from(rows)));
+        g.set_rows(crate::reuse_model(g.get_rows(), rows));
         g.set_channels(strings(channels.into_iter().map(|(n, _)| n).collect()));
         g.set_levels(strings(LEVELS.iter().map(|l| l.to_string()).collect()));
         g.set_enabled(cfg.features.api_clients);

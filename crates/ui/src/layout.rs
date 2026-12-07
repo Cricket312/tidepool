@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 use tidepool_proto::model::MixerConfig;
 
 use crate::{view, with_app, App, Layout, RowRef, ShownRow};
@@ -262,11 +262,11 @@ impl App {
         l.set_mode(v.mode.index());
         l.set_performance(v.performance);
         l.set_strip_width(v.strip_width);
-        l.set_strip_width_items(ModelRc::new(VecModel::from(STRIP_WIDTHS.iter().map(|(n, _)| SharedString::from(*n)).collect::<Vec<_>>())));
+        l.set_strip_width_items(crate::reuse_model(l.get_strip_width_items(), STRIP_WIDTHS.iter().map(|(n, _)| SharedString::from(*n)).collect::<Vec<_>>()));
         l.set_strip_width_index(crate::look::nearest(&STRIP_WIDTHS, v.strip_width) as i32);
         l.set_nav_labels(v.nav_labels);
-        l.set_nav_pages(ModelRc::new(VecModel::from(self.sidebar_pages())));
-        l.set_nav_on(ModelRc::new(VecModel::from((0..8).map(|p| !v.nav_hidden.contains(&p)).collect::<Vec<_>>())));
+        l.set_nav_pages(crate::reuse_model(l.get_nav_pages(), self.sidebar_pages()));
+        l.set_nav_on(crate::reuse_model(l.get_nav_on(), (0..8).map(|p| !v.nav_hidden.contains(&p)).collect::<Vec<_>>()));
         l.set_inspector_width(v.inspector_width);
         l.set_inspector_height(v.inspector_height);
         self.refresh_layout_lists();
@@ -286,11 +286,11 @@ impl App {
         let v = &self.prefs.view;
         let l = ui.global::<Layout>();
         let (s, b) = v.compact_lists(cfg);
-        l.set_nav_pages(ModelRc::new(VecModel::from(self.sidebar_pages())));
-        l.set_compact_strips(ModelRc::new(VecModel::from(s)));
-        l.set_compact_buses(ModelRc::new(VecModel::from(b)));
+        l.set_nav_pages(crate::reuse_model(l.get_nav_pages(), self.sidebar_pages()));
+        l.set_compact_strips(crate::reuse_model(l.get_compact_strips(), s));
+        l.set_compact_buses(crate::reuse_model(l.get_compact_buses(), b));
         let rows: Vec<RowRef> = v.minimal_rows(cfg).into_iter().map(|(kind, idx)| RowRef { kind, idx }).collect();
-        l.set_minimal_rows(ModelRc::new(VecModel::from(rows)));
+        l.set_minimal_rows(crate::reuse_model(l.get_minimal_rows(), rows));
         let shown: Vec<ShownRow> = cfg
             .strips
             .iter()
@@ -305,7 +305,7 @@ impl App {
                 minimal: v.in_minimal(cfg, kind, id),
             })
             .collect();
-        l.set_shown_rows(ModelRc::new(VecModel::from(shown)));
+        l.set_shown_rows(crate::reuse_model(l.get_shown_rows(), shown));
     }
 
     /// Remember where this mode's window is (on a mode switch and on close).

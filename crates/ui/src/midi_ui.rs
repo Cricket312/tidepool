@@ -86,7 +86,7 @@ impl App {
                 relative: m.mode == ControlMode::Relative,
             })
             .collect();
-        g.set_rows(ModelRc::new(VecModel::from(rows)));
+        g.set_rows(crate::reuse_model(g.get_rows(), rows));
         g.set_devices(devices_text(&self.mi.inputs).into());
         let note = if !cfg.features.midi {
             "MIDI is switched off (Settings → Features below): no controller is opened.".to_string()

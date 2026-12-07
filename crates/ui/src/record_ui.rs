@@ -1,6 +1,6 @@
 //! The Record page and the top bar's recording chip.
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 use tidepool_proto::ipc::{RecordingStatus, Request};
 use tidepool_proto::model::{Command, MixerConfig, Target};
 use tidepool_proto::recording::RecordFormat;
@@ -90,9 +90,9 @@ impl App {
         let folder = cfg.recording.folder.clone().unwrap_or_else(|| self.status.record_folder.clone());
         store.set_rec_folder(if folder.is_empty() { "Music\\Tidepool Recordings".into() } else { folder.into() });
         store.set_rec_folder_custom(cfg.recording.folder.is_some());
-        store.set_rec_formats(ModelRc::new(VecModel::from(RecordFormat::ALL.iter().map(|f| SharedString::from(f.label())).collect::<Vec<_>>())));
+        store.set_rec_formats(crate::reuse_model(store.get_rec_formats(), RecordFormat::ALL.iter().map(|f| SharedString::from(f.label())).collect::<Vec<_>>()));
         store.set_rec_format(RecordFormat::ALL.iter().position(|f| *f == cfg.recording.format).unwrap_or(0) as i32);
-        store.set_rec_tracks(ModelRc::new(VecModel::from(track_rows(cfg, rec))));
+        store.set_rec_tracks(crate::reuse_model(store.get_rec_tracks(), track_rows(cfg, rec)));
         store.set_rec_track_count(cfg.recording.tracks.len() as i32);
     }
 }

@@ -137,7 +137,7 @@ impl App {
                 problem: problem(p.id).into(),
             })
             .collect();
-        g.set_rows(ModelRc::new(VecModel::from(rows)));
+        g.set_rows(crate::reuse_model(g.get_rows(), rows));
         let mut menu: Vec<String> = cfg.profiles.list.iter().map(|p| p.name.clone()).collect();
         menu.push("Profiles…".into());
         g.set_menu_items(strings(menu));
@@ -159,7 +159,7 @@ impl App {
                 what: format!("{} · {} profile{} · {}", first_upper(&b.why), b.profiles, if b.profiles == 1 { "" } else { "s" }, kb(b.bytes)).into(),
             })
             .collect();
-        g.set_backups(ModelRc::new(VecModel::from(backups)));
+        g.set_backups(crate::reuse_model(g.get_backups(), backups));
     }
 
     /// Save ui.json; the layout part also goes to the engine, for the

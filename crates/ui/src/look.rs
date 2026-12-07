@@ -459,7 +459,7 @@ impl App {
         let strings = |items: Vec<String>| ModelRc::new(VecModel::from(items.into_iter().map(SharedString::from).collect::<Vec<_>>()));
         ap.set_theme_items(strings(ThemeMode::ALL.iter().map(|m| m.label().to_string()).collect()));
         ap.set_theme(ThemeMode::ALL.iter().position(|m| *m == look.theme).unwrap_or(0) as i32);
-        ap.set_swatches(ModelRc::new(VecModel::from(SWATCHES.iter().filter_map(|s| parse_hex(s)).map(color).collect::<Vec<_>>())));
+        ap.set_swatches(crate::reuse_model(ap.get_swatches(), SWATCHES.iter().filter_map(|s| parse_hex(s)).map(color).collect::<Vec<_>>()));
         ap.set_chosen(color(chosen));
         ap.set_follow_windows(look.accent == Accent::System);
         ap.set_has_windows_accent(st.sys.accent.is_some());
@@ -553,6 +553,17 @@ pub fn connect(ui: &crate::AppWindow) {
     // accent colour may have changed meanwhile): check again. No polling.
     use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
     ui.window().on_winit_window_event(|_, ev| {
+        match ev {
+            WindowEvent::RedrawRequested => {
+                crate::Laps::mark("redraw");
+                if crate::Laps::on() {
+                    // Runs once this event (the drawing) is done.
+                    let _ = slint::invoke_from_event_loop(|| crate::Laps::mark("drawn"));
+                }
+            }
+            WindowEvent::CursorMoved { .. } => crate::Laps::mark("cursor"),
+            _ => {}
+        }
         if matches!(ev, WindowEvent::ThemeChanged(_) | WindowEvent::Focused(true)) {
             let _ = slint::invoke_from_event_loop(|| {
                 with_app(|a| a.system_look_changed());

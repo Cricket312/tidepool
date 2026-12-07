@@ -2,7 +2,7 @@
 //! generic editor built from each effect's parameter descriptions
 //! (`EffectKind::params`), so every effect type gets an editor.
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tidepool_dsp::denoise::{DenoiseMode, VOICE_RATE};
 use tidepool_proto::effects::{Effect, EffectKind, EffectType, ParamInfo, Scale};
 use tidepool_proto::model::{Command, MixerConfig, Target};
@@ -198,7 +198,7 @@ impl App {
         // Tidepool's effects, then "VST3 plugin…" (opens the plugin picker).
         let mut types: Vec<SharedString> = EffectType::ALL.iter().map(|t| SharedString::from(t.label())).collect();
         types.push("VST3 plugin…".into());
-        store.set_fx_types(ModelRc::new(VecModel::from(types)));
+        store.set_fx_types(crate::reuse_model(store.get_fx_types(), types));
         let Some((own, effects, bypass)) = chain_of(self) else {
             store.set_fx_rows(ModelRc::default());
             store.set_fx_has_sel(false);
@@ -242,7 +242,7 @@ impl App {
                 drop_mark: 0,
             })
             .collect();
-        store.set_fx_rows(ModelRc::new(VecModel::from(rows)));
+        store.set_fx_rows(crate::reuse_model(store.get_fx_rows(), rows));
         store.set_fx_bypass(bypass);
         // Chain presets: yours first, then the factory ones.
         let (labels, refs) = chain_preset_menu(&cfg.presets);
@@ -288,7 +288,7 @@ impl App {
         store.set_fx_key_show(takes_key);
         if takes_key {
             let opts = key_options(cfg, own);
-            store.set_fx_key_choices(ModelRc::new(VecModel::from(opts.iter().map(|(n, _)| SharedString::from(n.as_str())).collect::<Vec<_>>())));
+            store.set_fx_key_choices(crate::reuse_model(store.get_fx_key_choices(), opts.iter().map(|(n, _)| SharedString::from(n.as_str())).collect::<Vec<_>>()));
             store.set_fx_key_index(opts.iter().position(|(_, t)| *t == e.key).unwrap_or(0) as i32);
             store.set_fx_key_note(key_note(cfg, own, e).into());
         }
@@ -317,7 +317,19 @@ impl App {
                 }
             })
             .collect();
-        store.set_fx_params(ModelRc::new(VecModel::from(params)));
+        // Keep each row's choice list (a new one makes the row differ).
+        let old = store.get_fx_params();
+        let params = params
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut p)| {
+                if let Some(o) = old.row_data(i).filter(|o| o.key == p.key) {
+                    p.choices = crate::reuse_model(o.choices, p.choices.iter().collect());
+                }
+                p
+            })
+            .collect();
+        store.set_fx_params(crate::reuse_model(old, params));
         // A plugin: its name, state and parameters instead.
         let e2 = e.clone();
         self.refresh_plugin_effect(Some(&e2));
