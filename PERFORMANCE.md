@@ -258,7 +258,7 @@ A tile is 256 KB at 100 % scale (576 KB at 150 %), and only tiles with a cable i
 
 Found on the way: a flat cable (between boxes at the same height) was drawn about a quarter shorter than it is, centred between the ports, because Slint shrinks a path to keep its stroke inside the path's box, and a flat cable's box is only a few pixels tall. The tiles draw cables exactly; the selected and dragged cables now use `fit: preserve`.
 
-**Time from a click or a fader move to the screen.** A test window against a scratch engine (`TIDEPOOL_INSTANCE=test`: 32 test-tone inputs, 4 outputs with no device, so silent). A probe posts mouse messages to that window only and watches one pixel of the window's own drawing (the fader's thumb, the mute button) until it changes: 30–40 tries 300 ms apart, after 10 warm-up moves, and 200 moves 10 ms apart for a continuous drag. Same window size and scale as above.
+**Time from a click or a fader move to the screen.** A test window against a scratch engine (`TIDEPOOL_INSTANCE=test`: 32 test-tone inputs, 4 outputs with no device, so silent). A probe posts mouse messages to that window only and watches one pixel of the window's own drawing (the fader's thumb, the mute button) until it changes: 30–40 tries 300 ms apart, after 10 warm-up moves, and 200 moves 10 ms apart for a continuous drag. Same window size and scale as above. The before and after runs were in performance mode (no meters); the last rows have meters on, with one moving (a 10 Hz tone) and the rest steady.
 
 | | Before | After |
 |---|---|---|
@@ -267,6 +267,8 @@ Found on the way: a flat cable (between boxes at the same height) was drawn abou
 | Same two with a strip selected (inspector open) | | 3.2 ms and 4.0 ms |
 | Continuous drag | | 2.7 ms; every move drawn (about 65 a second); 16–17 % of one core (cycle counter) |
 | Drawing the frame after a move (median, timing switch on) | 6.2 ms | 2.5 ms |
+| Meters on: fader move, mute click | | 3.8 ms (90th percentile 8.2 ms), 4.7 ms (5.5 ms) |
+| Meters on: continuous drag | | 3.0 ms, 22.7 % of one core (6.2 % with only the meter moving) |
 
 Cause: every fader move sends a command, and the engine's reply makes the window refresh everything that shows the mix. The window built each list (strips, the sidebar, the inspector's bands and controls, compact-mode lists and others) as a new list every time, even when nothing in it had changed, and Slint compares lists by identity, so each move rebuilt and redrew all 32 strips with their route buttons. Now a list that keeps its length is updated in place, row by row, so only rows that changed are touched (`reuse_model` in the window's `main.rs`), and each strip keeps its route-button list. With the timing switch on, the first three moves after the window opened took 30–38 ms, then 5–7 ms; the cause wasn't looked into (the other runs start after the warm-up).
 

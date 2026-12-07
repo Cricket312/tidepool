@@ -580,7 +580,7 @@ Patchbay cables drawn once into picture tiles (PERFORMANCE.md). Demo windows (`-
 
 ## Phase 8, step 2, part 2: responsiveness (2026-12-07)
 
-A test window from `target\diag` against a scratch engine (`TIDEPOOL_INSTANCE=test`, 32 test-tone inputs, 4 outputs with no device, so silent). Mouse messages went only to that window, after checking its path; the probe reads pixels from the window's own drawing.
+A test window from `target\diag` against a scratch engine (`TIDEPOOL_INSTANCE=test`, 32 test-tone inputs, 4 outputs with no device, so silent). Mouse messages went only to that window, after checking its path; the probe reads pixels from the window's own drawing. The before and after figures are in performance mode (no meters), as the earlier run was; the meters-on row is after switching it off.
 
 | Check | Result |
 |---|---|
@@ -588,6 +588,7 @@ A test window from `target\diag` against a scratch engine (`TIDEPOOL_INSTANCE=te
 | Fader move to the window's pixels | 3.3–3.9 ms median (was 10.2 ms); with a strip selected 3.2 ms |
 | Mute click | 4.0–4.9 ms median (was 10.8 ms); with a strip selected 4.0 ms |
 | Continuous drag, 200 moves | Every move drawn, 2.7 ms median, 16–17 % of one core (cycle counter) |
+| Meters on (one moving, the rest steady) | Fader 3.8 ms median (90th percentile 8.2 ms), mute 4.7 ms; continuous drag 3.0 ms at 22.7 % of one core; 6.2 % with only the meter moving |
 | Route button In2 → Out2 (a bus with no device) on, then off | The button lit in Out2's colour, then went dark again (in-place update of the strip's route list) |
 | Routing page: matrix, patchbay, drag a box, Reset layout | All as before: the box followed the pointer and kept its cables; Reset layout put it back |
 | Timing switch (`TIDEPOOL_DEV_TIMING=1`) | Printed refresh parts and timestamps; with it on a fader move took about 6 ms, so measurements are taken with it off |
