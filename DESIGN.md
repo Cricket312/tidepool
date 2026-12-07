@@ -38,7 +38,7 @@ Light-mode values sit alongside each token.
 
 ## Components (`widgets.slint`)
 - **Chip:** compact toggle for mute (red), solo (amber), routes (the bus colour) and FX enables (accent).
-- **Fader:** linear in dB from −60 to +12, with an off stop at the bottom and ticks every 12 dB (0 dB emphasised). Dragging is relative, so the thumb never jumps; double-click resets to 0 dB; the wheel moves 1 dB per step. It shows its local value while dragging so engine echoes can't make it jitter.
+- **Fader:** linear in dB from −60 to +12, with an off stop at the bottom and ticks every 12 dB (0 dB emphasised). Dragging is relative, so the thumb never jumps; double-click resets to 0 dB; the wheel moves 1 dB per step. It shows its local value while dragging so engine echoes can't make it jitter. The thumb's shadow is five faint layers, not a blurred drop shadow: the same look at a fraction of the drawing cost when meters move beside it (PERFORMANCE.md).
 - **HSlider / ParamRow:** normalised 0–1. Rust maps it to real units (log for frequency and time) and supplies the readout text. Double-click resets; the wheel nudges.
 - **StereoMeter:** RMS as the solid bar, peak as a translucent cap, a peak-hold line (red near 0 dBFS), and a latched clip dot.
 - **Dropdown:** a themed popup (std ComboBox follows the platform style).
@@ -53,6 +53,7 @@ Light-mode values sit alongside each token.
 - **Routing page:** one grid cell or one cable per connection, tinted with the bus colour (cells) or the source colour (cables). Off cells are empty and show "+" on hover; automatic mix-minus sends are faint ("auto"); impossible cells (a bus to itself, a feedback loop) show a dot and a not-allowed cursor, and clicking one explains why. The selected connection gets a white outline or cable and opens one editor bar at the bottom, shared by both views. The keyboard focus is an accent outline. Matrix headers stay in view while the cells scroll. Patchbay boxes show a grab cursor and can be moved; ports show a crosshair and start cables.
 - **Interface modes (`modes.slint`, `layout.slint`):** one mode menu in the top bar. Compact: 82 px strips (name, fader and meter, level, mute and solo), no sidebar or inspector. Vertical: each channel is a row (name and gain on the left; a horizontal fader over a two-bar meter, level, mute and solo; below, effect and route chips and balance, which takes the room left); the inspector sits under the rows and is resized by its top edge. Minimal: a slim header and the chosen faders and mutes, with no meters; the window is exactly as tall as its rows. Performance mode hides meters and turns animations off. Strip width is `Layout.strip-width` (112, 126 or 152 px).
 - **Reordering:** drag a strip or bus by its name (past 6 px, so a click still selects it); it fades, and an accent marker shows where it will land. The menu's Move left/right (up/down in vertical mode) stays for precise moves.
+- **Cards clip their contents** (strips, buses, compact cards, vertical-mode rows), so the renderer can skip a card that is out of view or untouched by a change. Keep everything inside a card within its edges, shadows included; menus and pop-ups are separate and aren't clipped.
 
 ## To review
 - Light theme: reviewed 2026-12-03 (mixer, routing, inspector, settings); the semantic colours got light-theme shades.

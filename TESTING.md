@@ -593,3 +593,19 @@ A test window from `target\diag` against a scratch engine (`TIDEPOOL_INSTANCE=te
 | Routing page: matrix, patchbay, drag a box, Reset layout | All as before: the box followed the pointer and kept its cables; Reset layout put it back |
 | Timing switch (`TIDEPOOL_DEV_TIMING=1`) | Printed refresh parts and timestamps; with it on a fader move took about 6 ms, so measurements are taken with it off |
 | Not checked | Audio timing with sound (audible); worked out from the measured parts in PERFORMANCE.md |
+
+## Phase 8, step 2, part 3: meter frames (2026-12-07)
+
+The same test window and scratch engine (every output without a device, so silent), standard mode with meters on. Test windows were kept behind other windows (they still draw there); messages went only to them, after checking their path.
+
+| Check | Result |
+|---|---|
+| Unit tests | Window (39) pass; no new tests (the change is in the window's layout files) |
+| One moving meter, cycle counter over 15 s | 5.6 % of one core → 3.0 % |
+| Eight moving meters | 9.5 % → 6.7 % (median of five runs, 6.2–7.3 %) |
+| In front or behind other windows | The clip-only build measured both ways: no difference beyond the spread between runs |
+| Fader move, mute click, continuous drag (meters on) | 2.4 ms, 2.5 ms, 1.9 ms at 14.1–14.8 % of one core (were 3.8 ms, 4.7 ms, 3.0 ms at 22.7 %) |
+| Look: standard mode, dark and light themes | Cards, meters, faders and route chips as before; nothing cut off at a card's edge |
+| Look: thumb shadows, light theme, side by side with the old blur | Five layers look like the blur; a two-layer version showed a hard rim and was dropped |
+| Look: compact and vertical modes, light theme | Shadows soft and whole (the horizontal faders' too); cards clip nothing that shows |
+| Not checked | Scales above 100 % on screen (this display runs at 100 %) |

@@ -28,6 +28,7 @@ component CompactStrip inherits Rectangle {
     border-radius: Theme.r-md;
     border-width: 1px;
     border-color: Theme.border;
+    clip: true;   // lets the renderer skip a card that is out of view or untouched (see StripView)
     VerticalLayout {
         padding: Theme.s2;
         spacing: Theme.s2;
@@ -71,6 +72,7 @@ component CompactBus inherits Rectangle {
     border-radius: Theme.r-md;
     border-width: 1px;
     border-color: Theme.border;
+    clip: true;   // see StripView
     VerticalLayout {
         padding: Theme.s2;
         spacing: Theme.s2;
@@ -158,6 +160,7 @@ component StripRow inherits Rectangle {
     border-radius: Theme.r-md;
     border-width: 1px;
     border-color: selected ? root.data.color.with-alpha(0.65) : Theme.border;
+    clip: true;   // see StripView
     TouchArea {
         clicked => { Store.select(1, root.data.id); }
         pointer-event(e) => {
@@ -264,6 +267,7 @@ component BusRow inherits Rectangle {
     border-radius: Theme.r-md;
     border-width: 1px;
     border-color: selected ? root.data.color.with-alpha(0.65) : Theme.border;
+    clip: true;   // see StripView
     TouchArea {
         clicked => { Store.select(2, root.data.id); }
         pointer-event(e) => {

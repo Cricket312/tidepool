@@ -186,6 +186,21 @@ export component ParamRow inherits VerticalLayout {
     }
 }
 
+// A soft shadow under a fader thumb: five faint layers, each 1 px wider, whose
+// strengths follow a 6 px blur's falloff. A real drop shadow looks the same
+// but is computed again on every frame in which a meter beside the fader
+// moves (a tenth to a fifth of the window's CPU with every meter moving);
+// these are plain fills.
+component ThumbShadow inherits Rectangle {
+    in property <length> radius;
+    in property <float> strength: 1;
+    Rectangle { x: -5px; y: -5px; width: root.width + 10px; height: root.height + 10px; border-radius: root.radius + 5px; background: rgba(0, 0, 0, 0.033 * root.strength); }
+    Rectangle { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: root.radius + 4px; background: rgba(0, 0, 0, 0.029 * root.strength); }
+    Rectangle { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; border-radius: root.radius + 3px; background: rgba(0, 0, 0, 0.043 * root.strength); }
+    Rectangle { x: -2px; y: -2px; width: root.width + 4px; height: root.height + 4px; border-radius: root.radius + 2px; background: rgba(0, 0, 0, 0.059 * root.strength); }
+    Rectangle { x: -1px; y: -1px; width: root.width + 2px; height: root.height + 2px; border-radius: root.radius + 1px; background: rgba(0, 0, 0, 0.075 * root.strength); }
+}
+
 // Vertical fader over -60..+12 dB (linear in dB) with an "off" stop at the
 // bottom. Shows the local drag value while dragging so late echoes from the
 // engine never make the thumb jump.
@@ -229,6 +244,13 @@ export component Fader inherits Rectangle {
         border-radius: 2px;
         background: root.tint.with-alpha(0.8);
     }
+    ThumbShadow {
+        x: 0;
+        y: thumb.y + 2px;
+        width: root.width;
+        height: root.thumb-h;
+        radius: Theme.r-xs;
+    }
     thumb := Rectangle {
         y: (1 - root.pos) * root.travel;
         height: root.thumb-h;
@@ -236,9 +258,6 @@ export component Fader inherits Rectangle {
         background: @linear-gradient(180deg, #e9f2f0 0%, #b9c9c6 100%);
         border-width: 1px;
         border-color: #00000040;
-        drop-shadow-blur: 6px;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-color: #00000080;
         Rectangle {
             width: parent.width - 10px;
             height: 2px;
@@ -559,6 +578,14 @@ export component HFader inherits Rectangle {
         border-radius: 2px;
         background: root.tint.with-alpha(0.8);
     }
+    ThumbShadow {
+        x: root.pos * root.travel;
+        y: 1px;
+        width: root.thumb-w;
+        height: root.height;
+        radius: Theme.r-xs;
+        strength: 0.88;
+    }
     Rectangle {
         x: root.pos * root.travel;
         width: root.thumb-w;
@@ -566,9 +593,6 @@ export component HFader inherits Rectangle {
         background: @linear-gradient(90deg, #e9f2f0 0%, #b9c9c6 100%);
         border-width: 1px;
         border-color: #00000040;
-        drop-shadow-blur: 5px;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: #00000070;
         Rectangle {
             width: 2px;
             height: parent.height - 8px;

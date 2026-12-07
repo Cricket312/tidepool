@@ -25,6 +25,10 @@ component StripView inherits Rectangle {
     border-width: 1px;
     border-color: selected ? root.data.color.with-alpha(0.65) : Theme.border;
     animate background, border-color { duration: Theme.fast; }
+    // A clipping card lets the renderer skip everything inside a card that is
+    // out of view or untouched by a change (a meter frame then walks one card,
+    // not every strip). Nothing inside reaches the edges.
+    clip: true;
 
     TouchArea {
         clicked => { Store.select(1, root.data.id); }
@@ -177,6 +181,10 @@ component BusView inherits Rectangle {
     border-width: 1px;
     border-color: selected ? root.data.color.with-alpha(0.65) : Theme.border;
     animate background, border-color { duration: Theme.fast; }
+    // A clipping card lets the renderer skip everything inside a card that is
+    // out of view or untouched by a change (a meter frame then walks one card,
+    // not every strip). Nothing inside reaches the edges.
+    clip: true;
 
     TouchArea {
         clicked => { Store.select(2, root.data.id); }
