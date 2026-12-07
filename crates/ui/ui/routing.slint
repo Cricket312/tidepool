@@ -6,7 +6,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Chip, Dropdown, SectionTitle, Card, GhostButton, ParamRow, Icon } from "widgets.slint";
-import { Store, MxCell, MxRow, MxCol, PbNode, PbWire } from "store.slint";
+import { Store, MxCell, MxRow, MxCol, PbNode } from "store.slint";
 import { PageHeader } from "pages.slint";
 
 global Mx {
@@ -320,9 +320,19 @@ component Patchbay inherits Rectangle {
     property <length> dy0;
     property <length> dx1;
     property <length> dy1;
-    ScrollView {
+    // Tell the app which part of the canvas is on screen: it draws the cable
+    // tiles there.
+    function report-view() {
+        Store.pb-view(-sv.content-x / 1px, -sv.content-y / 1px, sv.visible-width / 1px, sv.visible-height / 1px);
+    }
+    init => { root.report-view(); }
+    sv := ScrollView {
         content-width: max(self.width, Store.pb-width * 1px);
         content-height: max(self.height, Store.pb-height * 1px);
+        changed content-x => { root.report-view(); }
+        changed content-y => { root.report-view(); }
+        changed visible-width => { root.report-view(); }
+        changed visible-height => { root.report-view(); }
         canvas := Rectangle {
             x: 0;
             y: 0;
@@ -332,36 +342,46 @@ component Patchbay inherits Rectangle {
                 clicked => { Store.pb-click(self.mouse-x / 1px, self.mouse-y / 1px); }
                 double-clicked => { Store.pb-double(self.mouse-x / 1px, self.mouse-y / 1px); }
             }
-            for w in Store.pb-wires : Path {
-                x: w.x * 1px;
-                y: w.y * 1px;
-                width: w.w * 1px;
-                height: w.h * 1px;
-                viewbox-width: w.w;
-                viewbox-height: w.h;
-                commands: w.path;
-                fill: transparent;
-                stroke: w.selected ? Theme.text : w.color.with-alpha(w.faint ? 0.35 : 0.85);
-                stroke-width: w.selected ? 3px : w.faint ? 1.5px : 2px;
+            for t in Store.pb-tiles : Image {
+                x: t.x * 1px;
+                y: t.y * 1px;
+                width: t.w * 1px;
+                height: t.h * 1px;
+                source: t.img;
             }
-            for w in Store.pb-wires : Rectangle {
-                visible: w.label != "";
-                x: w.lx * 1px - 22px;
-                y: w.ly * 1px - 9px;
+            if Store.pb-sel-wire.path != "" : Path {
+                x: Store.pb-sel-wire.x * 1px;
+                y: Store.pb-sel-wire.y * 1px;
+                width: Store.pb-sel-wire.w * 1px;
+                height: Store.pb-sel-wire.h * 1px;
+                // As drawn: the default fit shrinks the path to keep the
+                // stroke inside the box, which shortens a flat cable a lot.
+                fit: preserve;
+                commands: Store.pb-sel-wire.path;
+                fill: transparent;
+                stroke: Theme.text;
+                stroke-width: 3px;
+            }
+            for l in Store.pb-labels : Rectangle {
+                x: l.x * 1px - 22px;
+                y: l.y * 1px - 9px;
                 width: 44px;
                 height: 18px;
                 border-radius: 9px;
                 background: Theme.panel;
-                Text { text: w.label; color: Theme.text-2; font-size: Theme.f-xs; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: l.text; color: Theme.text-2; font-size: Theme.f-xs; horizontal-alignment: center; vertical-alignment: center; }
             }
+            // The cable being dragged, in a box of its own size (a
+            // canvas-sized one redraws the whole canvas on every move).
             if root.dragging : Path {
-                x: 0;
-                y: 0;
-                width: canvas.width;
-                height: canvas.height;
-                viewbox-width: Store.pb-width;
-                viewbox-height: Store.pb-height;
-                commands: "M \{root.dx0 / 1px} \{root.dy0 / 1px} C \{root.dx0 / 1px + 70} \{root.dy0 / 1px} \{root.dx1 / 1px - 70} \{root.dy1 / 1px} \{root.dx1 / 1px} \{root.dy1 / 1px}";
+                property <length> x0: min(root.dx0, root.dx1 - 70px) - 4px;
+                property <length> y0: min(root.dy0, root.dy1) - 4px;
+                x: self.x0;
+                y: self.y0;
+                width: max(root.dx1, root.dx0 + 70px) + 4px - self.x0;
+                height: max(root.dy0, root.dy1) + 4px - self.y0;
+                fit: preserve;
+                commands: "M \{(root.dx0 - self.x0) / 1px} \{(root.dy0 - self.y0) / 1px} C \{(root.dx0 - self.x0) / 1px + 70} \{(root.dy0 - self.y0) / 1px} \{(root.dx1 - self.x0) / 1px - 70} \{(root.dy1 - self.y0) / 1px} \{(root.dx1 - self.x0) / 1px} \{(root.dy1 - self.y0) / 1px}";
                 fill: transparent;
                 stroke: Theme.accent;
                 stroke-width: 2px;
@@ -475,7 +495,7 @@ export component RoutingPage inherits VerticalLayout {
             alignment: start;
             HorizontalLayout {
                 spacing: 2px;
-                Chip { label: "Matrix"; on: Store.mx-view == 0; width: 76px; height: 28px; clicked => { Store.mx-view = 0; } }
+                Chip { label: "Matrix"; on: Store.mx-view == 0; width: 76px; height: 28px; clicked => { Store.mx-view = 0; Store.pb-hide(); } }
                 Chip { label: "Patchbay"; on: Store.mx-view == 1; width: 76px; height: 28px; clicked => { Store.mx-view = 1; } }
             }
             if Store.mx-view == 1 && Store.pb-custom : HorizontalLayout {

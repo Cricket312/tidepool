@@ -360,6 +360,10 @@ impl App {
         }
         self.save_geometry();
         self.prefs.view.mode = mode;
+        // Compact and minimal modes have no routing page: the patchbay closes.
+        if matches!(mode, Mode::Compact | Mode::Minimal) {
+            self.hide_cable_tiles();
+        }
         self.save_prefs();
         self.apply_layout();
         self.restore_geometry();

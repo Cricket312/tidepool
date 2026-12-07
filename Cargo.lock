@@ -4318,6 +4318,7 @@ dependencies = [
  "slint-build",
  "tidepool-dsp",
  "tidepool-proto",
+ "tiny-skia 0.12.0",
  "windows",
 ]
 

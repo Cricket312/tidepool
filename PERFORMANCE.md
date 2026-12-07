@@ -102,7 +102,7 @@ Not yet measured: 60 FPS interaction smoothness (no frame counter yet), large mi
 | Routing page rebuild, 48 × 24 mix (77 nodes, 199 cables, 1,728 cells) | 20.7–24 ms, only while the page is open and only when the config or device list changes |
 | Window idle with the patchbay open | 0.31 % of one core at the user's mix, 16 × 8 and 48 × 24 (26–31 MB) |
 | Window idle with the matrix open | 0.16 % of one core at 16 × 8 and 48 × 24 (29–40 MB) |
-| Scrolling the patchbay (10 wheel steps a second) | 16 × 8: 10 % of one core; 48 × 24: 40 % (96 % before each cable was drawn in its own box) |
+| Scrolling the patchbay (10 wheel steps a second) | 16 × 8: 10 % of one core; 48 × 24: 40 % (96 % before each cable was drawn in its own box). Since Phase 8 the cables are drawn as pictures: 2.3 % and 5.2 % (below) |
 | Scrolling the matrix (same) | 48 × 24: 2.7 % of one core |
 
 Most of the cable cost is the per-millisecond packet pacing (one thread per attached cable, plus a writer) and the loopback tap with its keep-alive stream. Candidates for reducing it: a high-resolution waitable timer instead of the condition-variable pacer, and coalesced socket writes.
@@ -242,3 +242,18 @@ Switching them off cut CPU by 46 % and memory by 45 %. Three on/off cycles retur
 | Basic mixing CPU < 2 % | Heavy mix 0.18 % engine + 0.54 % window (every meter moving) = 0.72 % of total ✅ |
 | Minimal GPU use | 0 % in every case ✅ |
 | No rendering when minimised | ≈ 0 % ✅ |
+
+## Phase 8: rendering (2026-12-07)
+
+**Patchbay cables drawn once, as pictures.** Each cable used to be a drawn item of its own, and the renderer drew every one again on each frame, so a frame cost grew with the cables, not with what changed. The cables are now drawn by the window's own code (tiny-skia, already built in through Slint's SVG support) into 256-pixel square tiles at the window's scale, only for the part of the canvas on screen; scrolling just moves the pictures. A tile is drawn again only when a cable crossing it changes (moving a box redraws that box's cables only), tiles out of view are freed, and closing the patchbay (other page, the matrix, compact or minimal mode) frees them all. The selected cable and the one being dragged stay drawn items, each in a box of its own size (the dragged one was canvas-sized: one full-canvas redraw per mouse move).
+
+Same method as Phase 4 (a display-only `--dev-demo-mix` window, 10 wheel steps posted per second, a 1360 × 820 window at 100 % scale):
+
+| Mix | Scrolling, before | Scrolling, after | Idle | RAM |
+|---|---|---|---|---|
+| 16 × 8 | 12.5 % of one core | 2.3 % | 0.33 % | 31 MB working set / 13 MB private |
+| 48 × 24 | 43 % (about 40 ms a frame: visibly choppy) | 5.2 % | 0.42 % | 34 MB / 16 MB |
+
+A tile is 256 KB at 100 % scale (576 KB at 150 %), and only tiles with a cable in them are kept: at most a window's worth. Keeping a ring of tiles around the view for scrolling back saved little (1.9 % and 4.4 % while scrolling) for about 1 MB more, so tiles out of view are dropped.
+
+Found on the way: a flat cable (between boxes at the same height) was drawn about a quarter shorter than it is, centred between the ports, because Slint shrinks a path to keep its stroke inside the path's box, and a flat cable's box is only a few pixels tall. The tiles draw cables exactly; the selected and dragged cables now use `fit: preserve`.

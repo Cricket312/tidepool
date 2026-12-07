@@ -9,7 +9,8 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tidepool_proto::ipc::{DeviceInfo, Flow};
 use tidepool_proto::model::{BusConfig, BusOutput, Command, MixMinus, MixerConfig, StripConfig, FADER_OFF_DB, MAX_ROUTE_DELAY_MS};
 
-use crate::{view, App, MxCell, MxCol, MxRow, PbNode, PbWire, Store};
+use crate::cable_tiles::{Ink, TILE};
+use crate::{view, App, MxCell, MxCol, MxRow, PbLabel, PbNode, PbTile, PbWire, Store};
 
 /// Connection kinds, as the page sends them.
 pub const ROUTE: i32 = 1;
@@ -649,35 +650,34 @@ impl App {
             ROUTE => cfg.strip(id).map(|s| s.color.clone()),
             _ => cfg.bus(id).map(|b| b.color.clone()),
         };
-        let wires: Vec<PbWire> = lay
-            .wires
-            .iter()
-            .map(|w| {
-                let (level, auto) = match w.kind {
-                    ROUTE => match cfg.strip(w.from).and_then(|s| s.route(w.to)) {
-                        Some(r) => (r.level_db, false),
-                        None => (0.0, true),
-                    },
-                    SEND => (cfg.bus(w.from).and_then(|b| b.send(w.to)).map(|s| s.level_db).unwrap_or(0.0), false),
-                    _ => (0.0, false),
-                };
-                let (lx, ly) = w.at(0.82);
-                let (bx, by, bw, bh) = w.bbox();
-                PbWire {
-                    path: w.svg_local().into(),
-                    x: bx,
-                    y: by,
-                    w: bw,
-                    h: bh,
-                    color: view::color(&color_of(w.kind, w.from).unwrap_or_default()),
-                    selected: self.mx_sel == Some((w.kind, w.from, w.to)),
-                    faint: auto || w.kind == OUTPUT,
-                    label: if w.kind != OUTPUT && level.abs() >= 0.05 { cell_db(level).into() } else { Default::default() },
-                    lx,
-                    ly,
-                }
-            })
-            .collect();
+        // Cables go into the picture tiles, except the selected one (drawn on
+        // its own, in the theme's text colour); levels not at 0 dB get labels.
+        let mut inks = Vec::new();
+        let mut labels = Vec::new();
+        let mut sel_wire = PbWire::default();
+        for w in &lay.wires {
+            let (level, auto) = match w.kind {
+                ROUTE => match cfg.strip(w.from).and_then(|s| s.route(w.to)) {
+                    Some(r) => (r.level_db, false),
+                    None => (0.0, true),
+                },
+                SEND => (cfg.bus(w.from).and_then(|b| b.send(w.to)).map(|s| s.level_db).unwrap_or(0.0), false),
+                _ => (0.0, false),
+            };
+            if self.mx_sel == Some((w.kind, w.from, w.to)) {
+                let (x, y, bw, bh) = w.bbox();
+                sel_wire = PbWire { path: w.svg_local().into(), x, y, w: bw, h: bh };
+            } else {
+                let faint = auto || w.kind == OUTPUT;
+                let c = view::color(&color_of(w.kind, w.from).unwrap_or_default());
+                let alpha = if faint { 0.35f32 } else { 0.85 };
+                inks.push(Ink { p: w.p, rgba: [c.red(), c.green(), c.blue(), (alpha * 255.0).round() as u8], width: if faint { 1.5 } else { 2.0 } });
+            }
+            if w.kind != OUTPUT && level.abs() >= 0.05 {
+                let (x, y) = w.at(0.82);
+                labels.push(PbLabel { text: cell_db(level).into(), x, y });
+            }
+        }
         let width = lay.nodes.iter().map(|n| n.x + NODE_W).fold(0.0, f32::max) + MARGIN;
         let height = lay.nodes.iter().map(|n| n.y + NODE_H).fold(0.0, f32::max) + MARGIN;
         // Update boxes in place when the set is the same: a box being dragged
@@ -693,9 +693,12 @@ impl App {
             }
             _ => store.set_pb_nodes(ModelRc::new(VecModel::from(nodes))),
         }
-        store.set_pb_wires(ModelRc::new(VecModel::from(wires)));
+        store.set_pb_sel_wire(sel_wire);
+        store.set_pb_labels(ModelRc::new(VecModel::from(labels)));
         store.set_pb_width(width);
         store.set_pb_height(height);
+        self.pb_tiles.set_inks(inks, (width, height));
+        self.show_cable_tiles();
         store.set_pb_custom(!self.prefs.patchbay.is_empty());
         self.pb = lay;
     }
@@ -717,6 +720,25 @@ impl App {
         self.prefs.patchbay.clear();
         self.save_prefs();
         self.refresh_patchbay();
+    }
+
+    /// Draw the cable tiles the patchbay's view needs and hand any change
+    /// to the window.
+    pub(crate) fn show_cable_tiles(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let Some(tiles) = self.pb_tiles.update(ui.window().scale_factor()) else { return };
+        let rows: Vec<PbTile> = tiles
+            .into_iter()
+            .map(|((c, r), img)| PbTile { x: c as f32 * TILE, y: r as f32 * TILE, w: TILE, h: TILE, img })
+            .collect();
+        ui.global::<Store>().set_pb_tiles(ModelRc::new(VecModel::from(rows)));
+    }
+
+    /// The patchbay closed (page, view or window mode changed): free its
+    /// tiles. It reports its view again when it opens.
+    pub(crate) fn hide_cable_tiles(&mut self) {
+        self.pb_tiles.set_view(None);
+        self.show_cable_tiles();
     }
 
     /// A cable was dragged from node (kind, id) and released at (x, y).
@@ -858,6 +880,14 @@ pub fn connect(store: &Store) {
     store.on_pb_double(|x, y| {
         with_app(|a| a.pb_double(x, y));
     });
+    // Sent by the patchbay's init too, which may run while the app is busy.
+    store.on_pb_view(|x, y, w, h| {
+        crate::with_app_soon(move |a| {
+            a.pb_tiles.set_view(Some((x, y, w, h)));
+            a.show_cable_tiles();
+        });
+    });
+    store.on_pb_hide(|| crate::with_app_soon(|a| a.hide_cable_tiles()));
     store.on_mx_sel_close(|| {
         with_app(|a| a.mx_close());
     });

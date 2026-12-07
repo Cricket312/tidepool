@@ -194,12 +194,20 @@ export struct PbWire {
     y: float,
     w: float,
     h: float,
-    color: color,
-    selected: bool,
-    faint: bool,     // automatic mix-minus send, or a bus-to-output link
-    label: string,   // level when not 0 dB
-    lx: float,
-    ly: float,
+}
+
+export struct PbLabel {
+    text: string,    // a cable's level
+    x: float,        // centre, canvas pixels
+    y: float,
+}
+
+export struct PbTile {
+    x: float,        // canvas pixels
+    y: float,
+    w: float,
+    h: float,
+    img: image,      // the cables crossing this square
 }
 
 // Effects tab: one row per effect in the selected strip's or bus's chain.
@@ -655,7 +663,14 @@ export global Store {
     callback mx-sel-close();
     // Patchbay.
     in property <[PbNode]> pb-nodes;
-    in property <[PbWire]> pb-wires;
+    // The cables are drawn in Rust into picture tiles, only where the canvas
+    // can be seen (one drawn item per cable cost ~40 ms a frame while
+    // scrolling a 48 x 24 mix). The selected cable is drawn on its own.
+    in property <[PbTile]> pb-tiles;
+    in property <PbWire> pb-sel-wire;           // path "" when no cable is selected
+    in property <[PbLabel]> pb-labels;          // levels on cables not at 0 dB
+    callback pb-view(float, float, float, float);   // visible part of the canvas: x, y, w, h (0 x 0 when not known yet)
+    callback pb-hide();                         // the patchbay was closed: free the tiles
     in property <float> pb-width;
     in property <float> pb-height;
     callback pb-drop(int, int, float, float);   // dragged from node (kind, id), released at canvas x, y

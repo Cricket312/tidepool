@@ -14,6 +14,8 @@ path = "src/main.rs"
 tidepool-proto = { path = "../proto" }
 tidepool-dsp = { path = "../dsp" }
 serde_json = "1"
+# Patchbay cable pictures (already built in through Slint's SVG support).
+tiny-skia = "0.12"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "unstable-winit-030"] }
 
 [target.'cfg(windows)'.dependencies]

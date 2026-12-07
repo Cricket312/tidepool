@@ -23,6 +23,7 @@ mod profiles_ui;
 mod midi_ui;
 mod apps_ui;
 mod record_ui;
+mod cable_tiles;
 mod routing;
 mod view;
 
@@ -97,6 +98,8 @@ struct App {
     chan_edit: Option<channels_ui::ChanEdit>,
     /// The drawn patchbay, for hit-testing.
     pb: routing::Layout,
+    /// The patchbay's cables, drawn as picture tiles.
+    pb_tiles: cable_tiles::CableTiles,
     prefs: prefs::Prefs,
     /// Settings → Appearance: what Windows says, fonts, the launch scale.
     look: look::LookState,
@@ -118,6 +121,18 @@ thread_local! {
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.borrow_mut().as_mut().map(f))
+}
+
+/// Like with_app, for callbacks that can fire while the app is in use (a
+/// component's init during a refresh): then it runs just after.
+fn with_app_soon(f: impl FnOnce(&mut App) + 'static) {
+    if APP.with(|a| a.try_borrow_mut().is_ok()) {
+        with_app(f);
+    } else {
+        Timer::single_shot(Duration::ZERO, move || {
+            with_app(f);
+        });
+    }
 }
 
 const RATES: [u32; 3] = [44_100, 48_000, 96_000];
@@ -1174,6 +1189,7 @@ fn main() -> Result<(), slint::PlatformError> {
             fx_note: String::new(),
             presets_note: String::new(),
             pb: Default::default(),
+            pb_tiles: Default::default(),
             look: look::LookState::new(&prefs.look),
             costs: Vec::new(),
             pu: Default::default(),
@@ -1771,6 +1787,9 @@ fn main() -> Result<(), slint::PlatformError> {
     store.on_page_changed(|p| {
         with_app(|a| {
             a.page = p;
+            if p != PAGE_ROUTING {
+                a.hide_cable_tiles();
+            }
             match p {
                 PAGE_ROUTING => a.refresh_routing(),
                 PAGE_APPS => a.send(Request::ListSessions),
