@@ -292,3 +292,13 @@ Same test window and scratch engine as above, standard mode, meters on, cycle co
 | For comparison: no thumb shadow at all | 2.8 % | 6.0 % |
 
 The first two builds were measured with the window in front, the last ones with it behind other windows, where it still draws (a minimised window draws nothing). The clip build measured both ways shows no difference beyond the spread between runs, which is about ±1 point with eight meters moving. So clipping cards is most of the gain: one moving meter costs about 45 % less (5.6 → 3.0 %) and eight about 30 % less (9.5 → 6.7 %). The layered shadows save roughly 0.3–1 point of that, and cost about as much as no shadow at all. With meters on, a fader move or a click now shows in 2.4–2.5 ms, and a continuous drag costs 14–15 % of one core instead of 22.7 % (table above): both share their frames with the meters.
+
+## Engine guard (2026-12-07)
+
+A second `tidepool-engine.exe` (`--guard`) waits on the engine's process handle and does nothing else until the engine ends (ARCHITECTURE.md). Measured beside the scratch engine:
+
+| Measure | Result |
+|---|---|
+| CPU | 0.00–0.02 s in all (starting up); nothing while it waits |
+| Memory | 1.4 MB private, 7.9 MB working set (mostly the program file, shared with the engine) |
+| Threads, handles | 4 (Windows' own worker threads), 124 |

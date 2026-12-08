@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, HLOCAL,
+    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    ERROR_SEM_TIMEOUT, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -114,6 +114,14 @@ impl Pipe {
     /// thread returns, and the client sees the pipe close.
     pub fn disconnect(&self) {
         let _ = unsafe { DisconnectNamedPipe(self.h) };
+    }
+
+    /// Whether a server has the pipe `name` open, without connecting to it
+    /// (a connection would reach the server as a client). Busy counts as
+    /// open; any other failure as not.
+    pub fn exists(name: &str) -> bool {
+        let wname = HSTRING::from(name);
+        unsafe { WaitNamedPipeW(&wname, 1).as_bool() || GetLastError() == ERROR_SEM_TIMEOUT }
     }
 
     /// Connect to a server. Waits up to `timeout_ms` if all instances are busy.
@@ -252,5 +260,34 @@ impl PipeServer {
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED.0 as i32) => Ok(pipe),
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn exists_sees_a_server_without_connecting() {
+        let name = format!(r"\\.\pipe\tidepool-test-exists-{}", std::process::id());
+        assert!(!Pipe::exists(&name), "no server yet");
+        let server_name = name.clone();
+        let server = std::thread::spawn(move || {
+            let mut s = PipeServer::new(&server_name).expect("server");
+            s.accept().expect("a client")
+        });
+        let t0 = Instant::now();
+        while !Pipe::exists(&name) {
+            assert!(t0.elapsed() < Duration::from_secs(5), "the server's pipe never showed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!server.is_finished(), "asking connected nobody");
+        let client = Pipe::connect(&name, 1000).expect("connect");
+        let served = server.join().expect("server thread");
+        drop(served);
+        drop(client);
+        assert!(!Pipe::exists(&name), "gone with its server");
     }
 }

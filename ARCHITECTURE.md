@@ -11,11 +11,18 @@
                                     clock thread  ── main output device, runs the mixer
  Macro pad companion, Aqua  ◄──►    capture threads ── one per input strip
  Glass, scripts (same API)          secondary output threads ── one per extra device
+
+                                  tidepool-engine.exe --guard (waits on the engine;
+                                  starts it again after a crash)
 ```
 
 **Why two processes:** the spec requires that closing, freezing or crashing the interface never interrupts audio. A separate process is the only guarantee. Killing the window was tested and audio continued with zero glitches. Closing the window also frees all of its memory, because the process exits. Both processes are measured and reported in [PERFORMANCE.md](PERFORMANCE.md), so splitting them hides no resource use.
 
-**Watchdog:** if the window loses its connection unexpectedly, it relaunches the engine (at most once every 5 s; 0.4 s after the engine was killed, in the Phase 8 failure tests). While no window is open, nothing restarts an engine that crashed. A deliberate exit (tray "Exit", Settings "Stop engine and quit", or the API `shutdown`) broadcasts `shutting_down` first, and the window then closes instead of restarting the engine.
+**Watchdog:** if the window loses its connection unexpectedly, it relaunches the engine (at most once every 5 s; 0.4 s after the engine was killed, in the Phase 8 failure tests).
+
+**Guard** (`engined/src/guard.rs`): the window is often closed, and the tray lives in the engine, so the engine also starts a guard as it starts: the same program with `--guard <engine pid> <the engine's arguments>`. It opens the engine's process and waits on it, doing nothing else (1.4 MB private, no CPU). When the engine ends, its exit code decides. A crash is a panic (101) or a Windows exception (0xC0000000 and up, except Ctrl+C's 0xC000013A). Anything else ends the guard too: a deliberate exit (0), another engine already running (3), or the engine ended from outside (`taskkill /F` leaves 1, `Stop-Process` −1). After a crash it waits 2 s, so a window's restart goes first, and steps aside if an engine's pipe exists by then (`Pipe::exists`, which doesn't connect, so the engine never sees it as an app). Otherwise it starts the engine with the same arguments plus `--guarded`, so that one starts no guard of its own, and goes on watching it. At most three restarts a minute; then it gives up and logs it. It writes to the engine's log without rotating it. A hung engine isn't detected (it hasn't exited).
+
+A deliberate exit (tray "Exit", Settings "Stop engine and quit", or the API `shutdown`) broadcasts `shutting_down` first, and the window then closes instead of restarting the engine.
 
 **Tray and background mode:** the engine owns the tray icon. It runs on its own thread with a hidden window and a Win32 message loop, which is the only way to receive tray clicks. Menu choices are sent to the control loop as messages, so they go through the same command path as API clients. "Open mixer" raises a connected window (`activate` event) or launches `tidepool.exe`. Release builds of the engine use the Windows subsystem, so starting at login shows no console; the command-line modes attach to the parent console instead.
 

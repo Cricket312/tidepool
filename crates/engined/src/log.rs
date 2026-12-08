@@ -16,7 +16,13 @@ pub fn init(dir: &Path) {
     if std::fs::metadata(&path).map(|m| m.len() > MAX_BYTES).unwrap_or(false) {
         let _ = std::fs::rename(&path, dir.join("engine.log.1"));
     }
-    if let Ok(f) = OpenOptions::new().create(true).append(true).open(&path) {
+    open(dir);
+}
+
+/// Append to the log without rotating it: the engine's guard, which writes
+/// beside a running engine (appends from both land whole).
+pub fn open(dir: &Path) {
+    if let Ok(f) = OpenOptions::new().create(true).append(true).open(dir.join("engine.log")) {
         *LOG.lock().unwrap() = Some(f);
     }
 }

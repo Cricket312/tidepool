@@ -5,7 +5,8 @@
 //! (see API.md). Closing or crashing the window never touches this process.
 //!
 //! Usage:
-//!   tidepool-engine [--data-dir DIR] [--background]   run the engine
+//!   tidepool-engine [--data-dir DIR] [--background]   run the engine (it starts its guard, below)
+//!   tidepool-engine --guard PID [ARGS...]     restart engine PID with ARGS if it crashes (guard.rs)
 //!   tidepool-engine --list-devices            print audio endpoints and exit
 //!   tidepool-engine --list-sessions           print app audio sessions and exit
 //!   tidepool-engine --probe-input [DEVICE_ID] capture 2 s from a device and report levels
@@ -29,6 +30,7 @@ mod client;
 mod config;
 mod costs;
 mod defaults;
+mod guard;
 mod ipc;
 mod log;
 mod measure;
@@ -65,10 +67,14 @@ const CLI_FLAGS: [&str; 15] = ["--list-midi", "--dump-endpoint", "--probe-exclus
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--guard") {
+        return guard::run(&args[1..]);
+    }
     if args.iter().any(|a| CLI_FLAGS.contains(&a.as_str())) {
         attach_parent_console();
     }
     let mut data_dir: Option<PathBuf> = None;
+    let mut guarded = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -78,6 +84,8 @@ fn main() {
             }
             // Marker used by the start-with-Windows entry; same as no flag.
             "--background" => {}
+            // Started again by the guard, which goes on watching it.
+            "--guarded" => guarded = true,
             "--list-devices" => return list_devices(),
             "--list-sessions" => return list_sessions(),
             "--list-midi" => return list_midi(),
@@ -100,7 +108,7 @@ fn main() {
         }
         i += 1;
     }
-    run_engine(data_dir);
+    run_engine(data_dir, (!guarded).then_some(&args[..]));
 }
 
 /// The MIDI controllers Windows lists (nothing is opened).
@@ -245,7 +253,9 @@ fn list_sessions() {
     }
 }
 
-fn run_engine(custom_data_dir: Option<PathBuf>) {
+/// Run the engine. `guard_args`: start a guard that restarts it with these
+/// arguments after a crash (none when the guard started this engine).
+fn run_engine(custom_data_dir: Option<PathBuf>, guard_args: Option<&[String]>) {
     let data_dir = custom_data_dir.clone().unwrap_or_else(default_data_dir);
     if let Err(e) = std::fs::create_dir_all(&data_dir) {
         eprintln!("can't create data dir {}: {e}", data_dir.display());
@@ -258,6 +268,9 @@ fn run_engine(custom_data_dir: Option<PathBuf>) {
         std::process::exit(3);
     }
     info!("Tidepool engine {} starting; data dir {}", env!("CARGO_PKG_VERSION"), data_dir.display());
+    if let Some(args) = guard_args {
+        guard::start(args);
+    }
 
     let _com = ComGuard::init().expect("COM init");
     let mut store = config::ConfigStore::new(&data_dir);
