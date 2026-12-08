@@ -30,7 +30,7 @@ This keeps programs that have no business with the mix from changing it. It isn'
 1. Connect. The engine immediately sends `{"ev":"hello","server":"tidepool-engine","protocol":2,"version":"0.1.0"}`.
 2. Send `{"op":"get_state"}` to receive the full config, devices and stream status.
 3. Optionally send `{"op":"subscribe_meters","hz":30}`.
-4. Send commands. Each applied command is broadcast to **all** clients as `applied` with an increasing `rev`. Apply it to your copy of the config. If `rev` skips a number, send `get_state` again.
+4. Send commands. Each applied command is broadcast to **all** clients as `applied` with an increasing `rev`. Apply it to your copy of the config. If `rev` skips a number, send `get_state` again. Each client's queue holds 256 messages; if you stop reading long enough to fill it, messages are dropped and the engine sends you a fresh `state` (unasked) once there's room, so treat every `state` as a replacement for your copy. Meter frames that don't fit are just dropped.
 
 ## Requests (`op`)
 

@@ -30,7 +30,7 @@ mod view;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -1213,7 +1213,21 @@ fn main() -> Result<(), slint::PlatformError> {
         data_dir.clone(),
         launch_engine,
         move |ev| {
+            // Meter frames waiting for the UI thread. If it hangs, the reader
+            // goes on taking events off the pipe (so the engine's queue never
+            // fills and nothing else is lost), but only a few meter frames
+            // wait: each is replaced by the next anyway, and a long hang
+            // mustn't pile them up (about 150 KB a second at 30 Hz).
+            static METERS_WAITING: AtomicUsize = AtomicUsize::new(0);
+            let meters = matches!(ev, Event::Meters(_));
+            if meters && METERS_WAITING.fetch_add(1, Ordering::AcqRel) >= 3 {
+                METERS_WAITING.fetch_sub(1, Ordering::AcqRel);
+                return;
+            }
             let _ = slint::invoke_from_event_loop(move || {
+                if meters {
+                    METERS_WAITING.fetch_sub(1, Ordering::AcqRel);
+                }
                 with_app(|a| a.on_event(ev));
             });
         },

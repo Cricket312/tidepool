@@ -260,7 +260,7 @@ fn run_engine(custom_data_dir: Option<PathBuf>) {
     info!("Tidepool engine {} starting; data dir {}", env!("CARGO_PKG_VERSION"), data_dir.display());
 
     let _com = ComGuard::init().expect("COM init");
-    let store = config::ConfigStore::new(&data_dir);
+    let mut store = config::ConfigStore::new(&data_dir);
     let (config, how) = store.load();
     info!("{how}");
 

@@ -2,6 +2,7 @@
 //! engine, connected clients, and the tray. Single-threaded: everything that
 //! changes state arrives as a `Ctl` message.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
@@ -103,6 +104,57 @@ struct Client {
     /// so slower subscribers don't miss peaks.
     pending: Option<MeterFrame>,
     last_stats: Option<(Instant, RawStats)>,
+    /// Set when a message other than a meter frame didn't fit in its queue
+    /// (it stopped reading for a while: a frozen window, a slow app): when to
+    /// try sending it the whole state again (`resync`).
+    missed: Cell<Option<Instant>>,
+}
+
+/// How often a client that missed messages is offered the whole state again
+/// while its queue is still full.
+const RESYNC_EVERY: Duration = Duration::from_millis(500);
+
+/// At most one config save in this time.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+
+/// When a change made `now` is saved: at once after a quiet second, else a
+/// second after the last save.
+fn save_due(last_save: Option<Instant>, now: Instant) -> Instant {
+    last_save.map_or(now, |t| (t + SAVE_EVERY).max(now))
+}
+
+impl Client {
+    /// Queue a message. A full queue means the client stopped reading for a
+    /// while; it's noted, and the client gets the whole state again once it
+    /// reads (meter frames are left to `try_send`: the next one replaces a
+    /// lost one). False: the client is gone.
+    fn send(&self, ev: Event) -> bool {
+        match self.tx.try_send(ev) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                if self.missed.get().is_none() {
+                    self.missed.set(Some(Instant::now()));
+                }
+                true
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        }
+    }
+
+    /// Tidepool's window (not a helper of ours or another app).
+    fn is_window(&self) -> bool {
+        self.own && self.name == "tidepool-ui"
+    }
+}
+
+/// What an app may do, as it's told (None: Tidepool is asking the user).
+fn access_event(access: &Access) -> Event {
+    Event::Access {
+        access: match access {
+            Access::App(a) => Some(a.clone()),
+            _ => None,
+        },
+    }
 }
 
 fn merge_meter(acc: &mut ChannelMeter, m: &ChannelMeter) {
@@ -151,7 +203,9 @@ pub struct Server {
     rev: u64,
     clients: HashMap<ClientId, Client>,
     devices: Vec<DeviceInfo>,
-    dirty_since: Option<Instant>,
+    /// When to save the config (it changed), and when it was last saved.
+    save_at: Option<Instant>,
+    last_save: Option<Instant>,
     rebuild_at: Option<Instant>,
     retry_budget: u32,
     cpu: procstats::CpuMeter,
@@ -283,7 +337,8 @@ impl Server {
             ev_tx,
             rev: 0,
             clients: HashMap::new(),
-            dirty_since: None,
+            save_at: None,
+            last_save: None,
             rebuild_at: None,
             retry_budget: 3,
             cpu: procstats::CpuMeter::new(),
@@ -349,14 +404,67 @@ impl Server {
     /// To every client that watches (not apps waiting for the user's
     /// answer).
     fn broadcast(&mut self, ev: &Event) {
-        self.clients.retain(|_, c| !c.access.watches() || !matches!(c.tx.try_send(ev.clone()), Err(TrySendError::Disconnected(_))));
+        self.clients.retain(|_, c| !c.access.watches() || c.send(ev.clone()));
     }
 
     /// To Tidepool's windows only.
     fn broadcast_windows(&self, ev: &Event) {
         for c in self.clients.values().filter(|c| c.own) {
-            let _ = c.tx.try_send(ev.clone());
+            c.send(ev.clone());
         }
+    }
+
+    /// What a window is told besides the state: the apps waiting for the
+    /// user's answer and the permission questions pending. `always`: the list
+    /// of apps even when it's empty, so a window that missed an answer drops
+    /// the question.
+    fn window_notices(&self, always: bool) -> Vec<Event> {
+        let mut out = Vec::new();
+        if always || !self.asking.is_empty() {
+            out.push(Event::ApiRequests { apps: self.asking.clone() });
+        }
+        if let Some(message) = self.pending_permission.clone() {
+            out.push(Event::PermissionRequest { kind: PermissionKind::RestoreDefaultDevices, message });
+        }
+        if let Some((_, _, _, message)) = self.pending_app_device.clone() {
+            out.push(Event::PermissionRequest { kind: PermissionKind::ChangeAppDevices, message });
+        }
+        out
+    }
+
+    /// A client that missed messages (its queue was full: it stopped reading
+    /// for a while) gets what it would on connecting once it reads again: the
+    /// whole state, and a window its notices. So a window that was frozen
+    /// never goes on showing a mix that has changed meanwhile.
+    fn resync(&mut self, now: Instant) {
+        if !self.clients.values().any(|c| c.missed.get().is_some_and(|t| now >= t)) {
+            return;
+        }
+        let state = self.state_event();
+        let notices = self.window_notices(true);
+        for c in self.clients.values_mut() {
+            if !c.missed.get().is_some_and(|t| now >= t) {
+                continue;
+            }
+            // Still full: try again a little later.
+            if c.access.watches() && c.tx.try_send(state.clone()).is_err() {
+                c.missed.set(Some(now + RESYNC_EVERY));
+                continue;
+            }
+            c.missed.set(None);
+            if c.is_window() {
+                for ev in &notices {
+                    c.send(ev.clone());
+                }
+            } else if !c.own {
+                c.send(access_event(&c.access));
+            }
+            if c.summary.is_some() {
+                // Sent again by push_summaries.
+                c.summary = Some(None);
+            }
+        }
+        self.push_summaries();
     }
 
     /// What an app may do, by its program file.
@@ -472,8 +580,8 @@ impl Server {
         for c in self.clients.values_mut().filter(|c| c.access.watches()) {
             if let Some(last) = &mut c.summary {
                 if last.as_ref() != Some(&s) {
-                    let _ = c.tx.try_send(Event::Summary(s.clone()));
                     *last = Some(s.clone());
+                    c.send(Event::Summary(s.clone()));
                 }
             }
         }
@@ -497,7 +605,7 @@ impl Server {
 
     fn reply(&self, id: ClientId, ev: Event) {
         if let Some(c) = self.clients.get(&id) {
-            let _ = c.tx.try_send(ev);
+            c.send(ev);
         }
     }
 
@@ -529,6 +637,16 @@ impl Server {
             .collect();
         st.auto_profile = self.auto_reason.clone();
         st
+    }
+
+    /// The config changed: save it now if the last save was a second ago or
+    /// more, else a second after it. So one change (a mute) is on the disk at
+    /// once, and a stream of them (a fader drag) is saved once a second
+    /// without waiting for it to end.
+    fn mark_dirty(&mut self) {
+        if self.save_at.is_none() {
+            self.save_at = Some(save_due(self.last_save, Instant::now()));
+        }
     }
 
     fn state_event(&self) -> Event {
@@ -1084,7 +1202,7 @@ impl Server {
                     // The plugin's own settings: saved with the config (no
                     // command; clients don't need it).
                     if self.config.set_plugin_state(id, state) {
-                        self.dirty_since = Some(Instant::now());
+                        self.mark_dirty();
                     }
                 }
                 Some(HubEvent::Error(message)) => self.broadcast(&Event::Error { message }),
@@ -1145,7 +1263,7 @@ impl Server {
         } else {
             self.sync_plugins();
         }
-        self.dirty_since = Some(Instant::now());
+        self.mark_dirty();
         let rev = self.rev;
         self.broadcast(&Event::Applied { rev, command });
         self.update_tray();
@@ -1280,11 +1398,7 @@ impl Server {
                 let client: String = client.chars().take(64).collect();
                 if let Some(c) = self.clients.get(&id).filter(|c| !c.own) {
                     // An app: what it may do; its name for the question.
-                    let access = match &c.access {
-                        Access::App(a) => Some(a.clone()),
-                        _ => None,
-                    };
-                    let _ = c.tx.try_send(Event::Access { access });
+                    c.send(access_event(&c.access));
                     if let Some(p) = c.program.clone() {
                         if let Some(r) = self.asking.iter_mut().find(|r| same_path(&r.path, &p)) {
                             if r.name != client {
@@ -1294,20 +1408,21 @@ impl Server {
                         }
                     }
                 }
+                let notices = self.window_notices(false);
                 if let Some(c) = self.clients.get_mut(&id) {
-                    let ui = c.own && client == "tidepool-ui";
-                    if ui && !self.asking.is_empty() {
-                        let _ = c.tx.try_send(Event::ApiRequests { apps: self.asking.clone() });
-                    }
                     c.name = client;
-                    if let (true, Some(message)) = (ui, self.pending_permission.clone()) {
-                        let _ = c.tx.try_send(Event::PermissionRequest { kind: PermissionKind::RestoreDefaultDevices, message });
-                    }
-                    if let (true, Some((_, _, _, message))) = (ui, self.pending_app_device.clone()) {
-                        let _ = c.tx.try_send(Event::PermissionRequest { kind: PermissionKind::ChangeAppDevices, message });
-                    }
-                    if let (true, Some(ui)) = (ui, self.profile_ui.clone()) {
-                        let _ = c.tx.try_send(Event::ProfileUi { profile: self.config.profiles.active, ui: Some(ui) });
+                    if c.is_window() {
+                        for ev in notices {
+                            c.send(ev);
+                        }
+                        if let Some(ui) = self.profile_ui.clone() {
+                            c.send(Event::ProfileUi { profile: self.config.profiles.active, ui: Some(ui) });
+                        }
+                        // The config couldn't be read at start: the first
+                        // window to open says so (a banner).
+                        if let Some(message) = self.store.take_notice() {
+                            c.send(Event::Error { message });
+                        }
                     }
                 }
             }
@@ -1425,7 +1540,7 @@ impl Server {
             Request::SetProfileUi { ui } => {
                 self.profile_ui = Some(ui);
                 if self.config.profiles.active.is_some() {
-                    self.dirty_since = Some(Instant::now());
+                    self.mark_dirty();
                 }
             }
             Request::ListBackups => self.reply(id, Event::Backups { backups: self.profiles.list_backups() }),
@@ -1629,7 +1744,7 @@ impl Server {
         self.midi_down.clear();
         self.midi_sent.clear();
         self.sync_midi(false);
-        self.dirty_since = Some(Instant::now());
+        self.mark_dirty();
         self.profile_ui = ui.clone();
         let ev = self.state_event();
         self.broadcast(&ev);
@@ -1684,7 +1799,7 @@ impl Server {
         self.auto.by_hand();
         self.auto_reason = None;
         self.rev += 1;
-        self.dirty_since = Some(Instant::now());
+        self.mark_dirty();
         info!("saved profile \"{name}\"");
         let ev = self.state_event();
         self.broadcast(&ev);
@@ -1704,7 +1819,7 @@ impl Server {
         }
         self.profiles.delete(id);
         self.rev += 1;
-        self.dirty_since = Some(Instant::now());
+        self.mark_dirty();
         self.sync_hotkeys();
         info!("deleted profile \"{name}\"");
         let ev = self.state_event();
@@ -1738,7 +1853,7 @@ impl Server {
         // Its ids are taken from now on.
         self.config.next_id = self.config.next_id.max(merged.next_id);
         self.rev += 1;
-        self.dirty_since = Some(Instant::now());
+        self.mark_dirty();
         info!("imported profile \"{name}\"");
         let ev = self.state_event();
         self.broadcast(&ev);
@@ -1883,6 +1998,9 @@ impl Server {
             if let Some(iv) = c.meter_interval {
                 wake = wake.min(c.last_meter + iv);
             }
+            if let Some(t) = c.missed.get() {
+                wake = wake.min(t);
+            }
         }
         if let Some(t) = self.cables.next_wake() {
             wake = wake.min(t);
@@ -1890,8 +2008,8 @@ impl Server {
         if let Some(t) = self.rebuild_at {
             wake = wake.min(t);
         }
-        if let Some(t) = self.dirty_since {
-            wake = wake.min(t + Duration::from_secs(1));
+        if let Some(t) = self.save_at {
+            wake = wake.min(t);
         }
         if self.plugins.has_plugins() {
             wake = wake.min(now + Duration::from_millis(100));
@@ -1975,8 +2093,9 @@ impl Server {
             let ev = Event::Status { status: self.status() };
             self.broadcast(&ev);
         }
-        if self.dirty_since.is_some_and(|t| now >= t + Duration::from_secs(1)) {
-            self.dirty_since = None;
+        if self.save_at.is_some_and(|t| now >= t) {
+            self.save_at = None;
+            self.last_save = Some(now);
             if let Err(e) = self.store.save(&self.config) {
                 warn!("saving config failed: {e}");
             }
@@ -2005,6 +2124,9 @@ impl Server {
         // no longer apply.
         self.resume_runs(now);
         self.tidy_holds();
+        // Clients that missed messages, before this round's meter frames
+        // take the room in their queues.
+        self.resync(now);
         // Meters: take once, for level triggers and to merge into every
         // subscriber's pending frame, sending to those that are due.
         let subscribed = self.clients.values().any(|c| c.meter_interval.is_some());
@@ -2056,6 +2178,7 @@ impl Server {
                             last_meter: Instant::now(),
                             pending: None,
                             last_stats: None,
+                            missed: Cell::new(None),
                         },
                     );
                     if !own {
@@ -2158,5 +2281,56 @@ fn default_recordings_folder() -> Option<PathBuf> {
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
         s.map(|s| PathBuf::from(s).join("Tidepool Recordings"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(queue: usize) -> (Client, Receiver<Event>) {
+        let (tx, rx) = mpsc::sync_channel(queue);
+        let c = Client {
+            name: "tidepool-ui".into(),
+            own: true,
+            program: None,
+            access: Access::Own,
+            summary: None,
+            tx,
+            meter_interval: None,
+            last_meter: Instant::now(),
+            pending: None,
+            last_stats: None,
+            missed: Cell::new(None),
+        };
+        (c, rx)
+    }
+
+    #[test]
+    fn a_full_queue_marks_the_client_for_the_whole_state_again() {
+        let (c, rx) = window(2);
+        assert!(c.is_window());
+        assert!(c.send(Event::Activate) && c.send(Event::Activate));
+        assert_eq!(c.missed.get(), None, "room for both");
+        // Full: still connected, but it has missed something.
+        assert!(c.send(Event::Activate));
+        let first = c.missed.get().expect("marked");
+        assert!(c.send(Event::Activate));
+        assert_eq!(c.missed.get(), Some(first), "the first miss counts");
+        // Reading makes room again.
+        assert_eq!(rx.try_iter().count(), 2);
+        assert!(c.tx.try_send(Event::Activate).is_ok());
+        // Gone.
+        drop(rx);
+        assert!(!c.send(Event::Activate));
+    }
+
+    #[test]
+    fn a_change_is_saved_at_once_after_a_quiet_second() {
+        let t0 = Instant::now();
+        let ms = |n| Duration::from_millis(n);
+        assert_eq!(save_due(None, t0), t0, "the first change");
+        assert_eq!(save_due(Some(t0), t0 + ms(1500)), t0 + ms(1500), "quiet for a second: at once");
+        assert_eq!(save_due(Some(t0), t0 + ms(300)), t0 + ms(1000), "soon after a save: a second after it");
     }
 }

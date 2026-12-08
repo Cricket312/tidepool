@@ -35,6 +35,9 @@ pub const BUILTIN_TEST: &str = "builtin:test-gain";
 const RESTARTS_PER_MINUTE: usize = 3;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const HANG_TIMEOUT: Duration = Duration::from_secs(2);
+/// No block through a plugin for this long: no audio, so it can't be judged
+/// hung (longer than any audio block).
+const IDLE_AFTER: Duration = Duration::from_millis(250);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
 /// Edits settle this long before the plugin's state is fetched and saved.
 const STATE_DELAY: Duration = Duration::from_secs(1);
@@ -64,7 +67,9 @@ struct Proc {
     started: Instant,
     beats: u64,
     beat_seen: Instant,
+    /// Blocks through its link (processed or late), and when that last moved.
     flow: u64,
+    flow_seen: Instant,
 }
 
 impl Proc {
@@ -390,7 +395,7 @@ impl PluginHub {
         }
         let stdin = child.stdin.take();
         let now = Instant::now();
-        let mut proc = Proc { gen, child, stdin, monitor, prefill, sample_rate, started: now, beats: 0, beat_seen: now, flow: 0 };
+        let mut proc = Proc { gen, child, stdin, monitor, prefill, sample_rate, started: now, beats: 0, beat_seen: now, flow: 0, flow_seen: now };
         proc.send(&ToHost::Load {
             path: slot.plugin.path.clone(),
             class_id: slot.plugin.class_id.clone(),
@@ -438,6 +443,9 @@ impl PluginHub {
         let st = &mut slot.status;
         match msg {
             FromHost::Loaded { name, latency, has_editor, params, .. } => {
+                // Its heartbeat is watched from now on, not from when its
+                // process started (loading can take longer than a hang).
+                proc.beat_seen = Instant::now();
                 st.run = PluginRun::Running;
                 st.message = None;
                 st.plugin_latency = latency;
@@ -521,8 +529,16 @@ impl PluginHub {
             }
             if slot.link.is_running() {
                 let flow = slot.link.processed_blocks() + slot.link.late_blocks();
+                if flow != p.flow {
+                    p.flow = flow;
+                    p.flow_seen = now;
+                }
                 let beats = p.monitor.as_ref().map_or(0, |m| m.beats());
-                if beats != p.beats || flow == p.flow {
+                // Audio stands still only if no block came for a while: this
+                // runs after every message the engine handles, often twice
+                // within one block, and that's no reason to excuse a hang.
+                let idle = now.duration_since(p.flow_seen) > IDLE_AFTER;
+                if beats != p.beats || idle {
                     // Progress, or no audio to process.
                     p.beats = beats;
                     p.beat_seen = now;
@@ -530,7 +546,6 @@ impl PluginHub {
                     stopped.push((id, "it stopped responding"));
                     continue;
                 }
-                p.flow = flow;
             }
             if slot.state_dirty.is_some_and(|t| now.duration_since(t) >= STATE_DELAY) && !slot.awaiting_state {
                 slot.state_dirty = None;
@@ -744,6 +759,12 @@ mod tests {
     /// Run the hub (and, with `audio`, an audio thread's blocks through the
     /// effect's link) until `done`; the events it produced.
     fn pump(hub: &mut PluginHub, rx: &Receiver<Ctl>, audio: Option<&PluginLink>, what: &str, done: impl Fn(&PluginHub) -> bool) -> Vec<HubEvent> {
+        pump_ticks(hub, rx, audio, 1, what, done)
+    }
+
+    /// As `pump`, looking at the plugins `ticks` times a block, as the
+    /// engine does (after every message it handles).
+    fn pump_ticks(hub: &mut PluginHub, rx: &Receiver<Ctl>, audio: Option<&PluginLink>, ticks: u32, what: &str, done: impl Fn(&PluginHub) -> bool) -> Vec<HubEvent> {
         let mut events = Vec::new();
         let end = Instant::now() + Duration::from_secs(10);
         let dry = vec![0.0f32; 2 * PERIOD as usize];
@@ -759,6 +780,10 @@ mod tests {
                 link.process(&mut buf, &dry);
             }
             hub.tick(PERIOD);
+            for _ in 1..ticks {
+                std::thread::sleep(Duration::from_millis(1));
+                hub.tick(PERIOD);
+            }
         }
         events
     }
@@ -830,9 +855,13 @@ mod tests {
         let st = status(&hub, id);
         assert_eq!((st.restarts, st.params[0].value, st.params[2].value), (1, 0.25, 0.0));
 
-        // A hang: noticed while audio flows, restarted.
+        // A hang: noticed while audio flows, restarted. Looked at three times
+        // a block, as the engine does: found in 2 s all the same (it used to
+        // take 15–25 s, or longer).
         hub.set_param(id, HANG, 1.0);
-        pump(&mut hub, &rx, Some(&link), "the hang", |h| status(h, id).run == PluginRun::Stopped);
+        let t0 = Instant::now();
+        pump_ticks(&mut hub, &rx, Some(&link), 3, "the hang", |h| status(h, id).run == PluginRun::Stopped);
+        assert!(t0.elapsed() < Duration::from_secs(4), "the hang was noticed after {:?}", t0.elapsed());
         assert!(status(&hub, id).message.unwrap().starts_with("it stopped responding"));
         pump(&mut hub, &rx, Some(&link), "the restart", |h| status(h, id).run == PluginRun::Running);
         assert_eq!(status(&hub, id).restarts, 2);
