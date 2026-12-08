@@ -41,6 +41,40 @@ struct Cable {
     gen: u64,
     retries: u32,
     retry_at: Option<Instant>,
+    /// Its USB/IP connection was seen up since it was last attached.
+    link_seen: bool,
+    /// When its connection ended without Tidepool detaching it (last minute).
+    drops: Vec<Instant>,
+}
+
+/// After a cable's connection ends on its own, how long Windows gets to
+/// remove the old device before it's attached again.
+const REATTACH_AFTER: Duration = Duration::from_secs(2);
+/// Attached again soon at most this often a minute; after that, once the
+/// oldest of them is a minute old.
+const MAX_REATTACH: usize = 3;
+const REATTACH_PER: Duration = Duration::from_secs(60);
+
+/// Whether an attached cable's connection has ended: it was seen up since the
+/// attach (`seen` remembers that) and isn't now.
+fn link_dropped(up: bool, seen: &mut bool) -> bool {
+    if up {
+        *seen = true;
+        return false;
+    }
+    std::mem::take(seen)
+}
+
+/// When to attach a cable again whose connection just ended: in
+/// `REATTACH_AFTER`, unless that happened `MAX_REATTACH` times in the last
+/// minute; then when the oldest of those leaves the minute (`false`: not
+/// soon). Records the drop.
+fn reattach_at(drops: &mut Vec<Instant>, now: Instant) -> (Instant, bool) {
+    drops.retain(|&t| now.duration_since(t) < REATTACH_PER);
+    let soon = drops.len() < MAX_REATTACH;
+    let at = if soon { now + REATTACH_AFTER } else { (drops[0] + REATTACH_PER).max(now + REATTACH_AFTER) };
+    drops.push(now);
+    (at, soon)
 }
 
 pub struct CableManager {
@@ -161,7 +195,19 @@ impl CableManager {
             let stats = server.export(spec, Box::new(PortIo(port.clone())));
             self.cables.insert(
                 w.id,
-                Cable { cfg: w.clone(), port, stats, hub: None, attaching: false, error: None, gen: self.gen, retries: 0, retry_at: None },
+                Cable {
+                    cfg: w.clone(),
+                    port,
+                    stats,
+                    hub: None,
+                    attaching: false,
+                    error: None,
+                    gen: self.gen,
+                    retries: 0,
+                    retry_at: None,
+                    link_seen: false,
+                    drops: Vec::new(),
+                },
             );
             if replaced.contains(&w.id) {
                 // The same cable re-attached (renamed, new format or model):
@@ -206,6 +252,7 @@ impl CableManager {
                 c.attaching = false;
                 c.error = None;
                 c.retries = 0;
+                c.link_seen = c.stats.attached.load(Ordering::SeqCst);
             }
             CableEvent::AttachFailed { id, gen, error } => {
                 let Some(c) = self.cables.get_mut(&id).filter(|c| c.gen == gen) else { return };
@@ -222,9 +269,27 @@ impl CableManager {
         }
     }
 
-    /// Run due retries. Returns true if an attach started.
+    /// Notice cables whose connection ended without Tidepool detaching them
+    /// (`usbip detach`, a driver reset), and run due attaches. Returns true if
+    /// an attach started.
     pub fn tick(&mut self) -> bool {
         let now = Instant::now();
+        for c in self.cables.values_mut() {
+            if c.hub.is_none() || c.attaching || !link_dropped(c.stats.attached.load(Ordering::SeqCst), &mut c.link_seen) {
+                continue;
+            }
+            c.hub = None;
+            c.retries = 0;
+            let (at, soon) = reattach_at(&mut c.drops, now);
+            c.retry_at = Some(at);
+            if soon {
+                warn!("cable '{}' was detached outside Tidepool (its connection ended); attaching it again", c.cfg.name);
+                c.error = Some("it was detached outside Tidepool; attaching it again".into());
+            } else {
+                warn!("cable '{}' keeps being detached outside Tidepool ({} times within a minute); attaching it again in a minute", c.cfg.name, MAX_REATTACH + 1);
+                c.error = Some("it keeps being detached outside Tidepool; attaching it again in a minute".into());
+            }
+        }
         let due: Vec<u32> = self.cables.iter().filter(|(_, c)| c.retry_at.is_some_and(|t| now >= t)).map(|(id, _)| *id).collect();
         for id in &due {
             self.start_attach(*id);
@@ -304,5 +369,36 @@ impl CableManager {
                     || c.port.recording_endpoint().as_deref() == Some(device.id.as_str())
             })
             .map(|(id, _)| *id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_drops_only_after_it_was_seen_up() {
+        let mut seen = false;
+        assert!(!link_dropped(false, &mut seen), "not up yet (attaching)");
+        assert!(!link_dropped(true, &mut seen));
+        assert!(!link_dropped(true, &mut seen));
+        assert!(link_dropped(false, &mut seen), "ended");
+        assert!(!link_dropped(false, &mut seen), "reported once");
+    }
+
+    #[test]
+    fn three_quick_reattaches_a_minute_then_one_a_minute() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut drops = Vec::new();
+        for n in 0..3 {
+            let now = t0 + s(n * 5);
+            assert_eq!(reattach_at(&mut drops, now), (now + REATTACH_AFTER, true), "drop {n}");
+        }
+        // A fourth within the minute waits until the first is a minute old.
+        assert_eq!(reattach_at(&mut drops, t0 + s(20)), (t0 + s(60), false));
+        // Once the first ones have left the minute, soon again.
+        let later = t0 + s(75);
+        assert_eq!(reattach_at(&mut drops, later), (later + REATTACH_AFTER, true));
     }
 }

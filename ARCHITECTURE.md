@@ -251,7 +251,7 @@ Each route uses the fastest transport that works for it:
 Structure:
 - `crates/usbip`: protocol, UAC1/UAC2 device models, server with runtime `export`/`unexport`.
 - `crates/engine/src/cables.rs`: **`CablePort`**, the engine side of one cable. It lives across engine rebuilds. Each `Engine::start` connects fresh clock bridges to it: strips reading USB/IP packets, and the bus feeding the recording side. The pacer uses `try_lock`, so a rebuild never blocks it; that packet carries silence.
-- `crates/engined/src/cables.rs`: **`CableManager`** exports configured cables, runs `usbip.exe attach/detach` on worker threads, retries failed attaches (Windows may still be removing the previous instance), matches cables to their Windows endpoints by name, and detaches on exit.
+- `crates/engined/src/cables.rs`: **`CableManager`** exports configured cables, runs `usbip.exe attach/detach` on worker threads, retries failed attaches (Windows may still be removing the previous instance), attaches a cable again 2 s after its connection ends without Tidepool detaching it (the server's per-cable `attached` flag goes false; `usbip detach` from outside, a driver reset; three times a minute, then once a minute), matches cables to their Windows endpoints by name, and detaches on exit.
 - `crates/engined/src/defaults.rs`: **`DefaultsGuard`**, which keeps the user's default devices after an attach, with permission (DRIVER.md).
 - **Loop protection:** while Windows points a default at one of Tidepool's cables, streams that follow "the default device" use the user's previous default instead (`DefaultOverride`). Device lists mark cable endpoints (`DeviceInfo.cable`), and the UI offers them only as cables, never as physical devices.
 
