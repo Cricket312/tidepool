@@ -302,3 +302,18 @@ A second `tidepool-engine.exe` (`--guard`) waits on the engine's process handle 
 | CPU | 0.00–0.02 s in all (starting up); nothing while it waits |
 | Memory | 1.4 MB private, 7.9 MB working set (mostly the program file, shared with the engine) |
 | Threads, handles | 4 (Windows' own worker threads), 124 |
+
+## Stress and long running (2026-12-08)
+
+The stress mix of Phase 8, step 4 (TESTING.md): 49 inputs, 16 outputs, about four routes per input, 234 effects, two test plugins, a VBAN stream sent and received on this PC, a test window open behind other windows. Scratch engine from the release build with debug information (`target\diag`); CPU from cycle counts, as a share of one core.
+
+**A: 30 minutes of heavy use** (53 commands a second, a structural change every 10 s, a plugin restart a minute, a profile switch every 2 minutes, a 30 s recording every minute):
+
+| Process | CPU (one core) | Private memory | Handles | Threads | Other |
+|---|---|---|---|---|---|
+| Engine | 12.6–17.6 % (average 15.3 %) | 25.4–37.8 MB, level from minute 13 | 288–304 | 10–14 | DSP load 11–15 %, longest block 2.0–3.3 ms, no output glitches |
+| Window | 11.3–14.4 % (average 12.8 %) | 17.4–20.6 MB | 220–228 | 4–10 | 14 GDI, 19–20 USER objects |
+| Guard | | 1.3 MB | 124 | | |
+| Two plugin processes | | 2.7–2.9 MB together | | | |
+
+Engine memory moves by up to 12 MB from one sample to the next (a running recording adds about 2 MB on average), and its range stayed the same from minute 13 to the end.

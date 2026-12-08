@@ -396,7 +396,11 @@ impl TrackFile {
 
     fn finish(&mut self) -> io::Result<()> {
         match self.wav.take() {
-            Some(w) => w.finish().map(|_| ()),
+            Some(w) => {
+                // Still counted in the stopped recording's sizes.
+                self.done_bytes += w.data_bytes();
+                w.finish().map(|_| ())
+            }
             None => Ok(()),
         }
     }
@@ -671,6 +675,7 @@ mod tests {
         assert!(!st.active);
         assert!((st.seconds - 1.0).abs() < 1e-9, "100 blocks of 10 ms: {}", st.seconds);
         assert_eq!(st.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Mic_ 1.wav", "Mic_ 1 (2).wav"], "names cleaned, made unique");
+        assert!(st.files.iter().all(|f| f.bytes == 48_000 * 6), "sizes once stopped: {:?}", st.files);
         assert!(st.message.as_deref().unwrap_or("").contains("1 short gap"));
         let b = std::fs::read(Path::new(&st.folder).join("Mic_ 1.wav")).unwrap();
         assert_eq!(u32_at(&b, 40), 48_000 * 6, "one second of 24-bit stereo");

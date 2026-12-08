@@ -271,8 +271,11 @@ pub struct Engine {
     port_sigs: HashMap<u32, PortSig>,
     /// ASIO: what this build has and what the driver reports.
     asio: Arc<Mutex<Option<AsioStatus>>>,
-    /// VBAN network threads, and each VBAN stream's counters by status slot.
+    /// VBAN network threads: the sender (rebuilt with each build) and the
+    /// receivers by port (kept from build to build); each VBAN stream's
+    /// counters by status slot.
     vban_threads: Vec<vban::NetThread>,
+    vban_rx: HashMap<u16, vban::Receiver>,
     /// The next `update` fades out, swaps, and fades in (a profile switch).
     fade_next: bool,
     net: HashMap<u64, NetInfo>,
@@ -401,6 +404,7 @@ impl Engine {
             port_sigs: HashMap::new(),
             asio: Arc::new(Mutex::new(asio_status_at_start(config))),
             vban_threads: Vec::new(),
+            vban_rx: HashMap::new(),
             net: HashMap::new(),
             fade_next: false,
         };
@@ -587,7 +591,8 @@ impl Engine {
         let mut cable_buses: HashMap<u32, Vec<(u16, BridgeConsumer)>> = HashMap::new();
 
         let mut built = Built { inputs: Vec::new(), sinks: Vec::new(), strip_moves: Vec::new(), bus_moves: Vec::new(), main: None, asio_inputs: Vec::new(), asio_outputs: Vec::new() };
-        // VBAN: the previous build's network threads stop; this build's start below.
+        // VBAN: the previous build's sender stops; this build's starts below
+        // (receivers carry on with this build's routes).
         for t in self.vban_threads.drain(..) {
             t.stop.store(true, Ordering::SeqCst);
             self.retired.push(t.thread);
@@ -871,16 +876,47 @@ impl Engine {
                 }
             }
         }
-        // This build's VBAN threads (receivers per port, one sender).
+        // This build's VBAN threads: a receiver per port (the last build's,
+        // given the new routes, so the port is never let go), one sender.
+        let mut old_rx = std::mem::take(&mut self.vban_rx);
         for (port, (routes, slots)) in vban_in {
+            let routes = match old_rx.remove(&port) {
+                Some(rx) if rx.bind == vban::bind_addr(&routes) => match rx.reroute(routes) {
+                    Ok(()) => {
+                        self.vban_rx.insert(port, rx);
+                        continue;
+                    }
+                    // Its thread has ended: start another.
+                    Err(routes) => {
+                        self.retired.push(rx.net.thread);
+                        routes
+                    }
+                },
+                // Another address (a stream from the network now, or only
+                // streams from this PC): wait for the old socket to let the
+                // port go (≤ 0.2 s; rare).
+                Some(rx) => {
+                    rx.net.stop.store(true, Ordering::SeqCst);
+                    let _ = rx.net.thread.join();
+                    routes
+                }
+                None => routes,
+            };
             match vban::spawn_receiver(port, routes, sr) {
-                Ok(t) => self.vban_threads.push(t),
+                Ok(rx) => {
+                    self.vban_rx.insert(port, rx);
+                }
                 Err(e) => {
                     for s in slots {
                         self.base.set_status(s, |st| st.error = Some(format!("couldn't listen on UDP port {port}: {e}")));
                     }
                 }
             }
+        }
+        // Ports no stream uses any more.
+        for (_, rx) in old_rx {
+            rx.net.stop.store(true, Ordering::SeqCst);
+            self.retired.push(rx.net.thread);
         }
         if !vban_out.0.is_empty() {
             match vban::spawn_sender(vban_out.0, sr) {
@@ -953,7 +989,7 @@ impl Engine {
     /// Stop all audio threads and wait for them.
     pub fn stop(&mut self) {
         self.base.stop.store(true, Ordering::SeqCst);
-        for t in self.vban_threads.drain(..) {
+        for t in self.vban_threads.drain(..).chain(self.vban_rx.drain().map(|(_, rx)| rx.net)) {
             t.stop.store(true, Ordering::SeqCst);
             self.retired.push(t.thread);
         }
@@ -2335,6 +2371,23 @@ mod vban_tests {
         let vin = st.inputs.iter().find(|i| i.name.contains("VBAN")).unwrap();
         let vout = st.outputs.iter().find(|o| o.name.contains("VBAN")).unwrap();
         assert!(vin.ok && vout.ok, "{vin:?} {vout:?}");
+        // Rebuilds (a strip added, then another) keep the stream going: the
+        // receiver keeps its port instead of taking it again.
+        for round in 0..2 {
+            c.apply(&Command::AddStrip { name: None, source: None }).unwrap();
+            assert!(e.update(&c, &HashMap::new(), &DefaultOverride::default()), "round {round}");
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let (mut ok, mut peak) = (false, 0.0f32);
+            while std::time::Instant::now() < end && !(ok && peak > 0.2) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let st = e.status();
+                let vin = st.inputs.iter().find(|i| i.name.contains("VBAN")).unwrap();
+                assert_eq!(vin.error, None, "round {round}");
+                ok = vin.ok;
+                peak = e.meters().strips.iter().find(|x| x.id == s2).map_or(0.0, |x| x.peak[0]);
+            }
+            assert!(ok && (peak - want).abs() < 0.02, "round {round}: still coming back: {peak}");
+        }
         e.stop();
     }
 }
