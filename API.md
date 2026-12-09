@@ -45,7 +45,7 @@ This keeps programs that have no business with the mix from changing it. It isn'
 | `set_session_volume` | `session` (id), `volume` 0–1 | `sessions` broadcast |
 | `set_session_mute` | `session`, `on` | `sessions` broadcast |
 | `set_app_device` | `pid`, `flow` ("render"/"capture"), `device_id` (null = Windows default) | `sessions` broadcast; needs permission (`set_app_devices_permission`), otherwise a `permission_request` with kind `change_app_devices` |
-| `get_stats` | | `stats` (averages since this client's previous `get_stats`); `error` while diagnostics are switched off |
+| `get_stats` | | `stats` (averages since this client's previous `get_stats`, so a client's first one has none; the input underrun and overrun counts are the current audio streams' and start again whenever the engine rebuilds them); `error` while diagnostics are switched off |
 | `get_costs` | | `costs {costs: [{feature, cpu_pct, memory, threads, processes, detail}]}`: what each optional part costs now (Settings → Features), measured from its own threads and processes. `feature` is `vst3`, `network`, `recording`, `hotkeys`, `api_clients`, `diagnostics`, `auto_profiles`, `level_triggers` or `midi`; `cpu_pct` is the share of the whole CPU since the previous `get_costs` from any client (one measurement is shared, so ask from one place); `memory` counts its own processes only (plugin hosts) |
 | `start_recording` | | `status` broadcast with `recording` (or `error`: no tracks chosen, already recording, folder not writable) |
 | `stop_recording` | | `status` broadcast; the files are finished |

@@ -317,3 +317,14 @@ The stress mix of Phase 8, step 4 (TESTING.md): 49 inputs, 16 outputs, about fou
 | Two plugin processes | | 2.7–2.9 MB together | | | |
 
 Engine memory moves by up to 12 MB from one sample to the next (a running recording adds about 2 MB on average), and its range stayed the same from minute 13 to the end.
+
+**B: 2 h 7 min of light use in the background** (a few commands every 4 s, a structural change every 5 minutes, a plugin restart every 15, a profile switch and a recording every 30, the window reopened hourly; planned for 4 hours, cut short when Windows was shut down). Averages of the first and last quarter show growth; there was none:
+
+| Process | CPU (one core) | Private memory | Handles | Threads | Other |
+|---|---|---|---|---|---|
+| Engine | 12.7–15.8 % (average 14.0 %) | 30.3–33.3 MB (33.0 → 32.3) | 288–299 (298 → 290) | 10–12 | DSP load 11–14 %, longest block 2.2–3.3 ms, no output glitches |
+| Window | 6.3–8.6 % (average 7.2 %) | 16.8–20.2 MB (19.4 → 18.1) | 220–229 (220 → 221) | 4–10 | 14 GDI, 19–20 USER objects throughout |
+| Guard | | 1.3 MB | 124 | | |
+| Two plugin processes | | 2.7–2.9 MB together | | | |
+
+The user's own Tidepool, running beside both runs (2 h 37 min, read only): 9.1–9.3 MB private, 432 handles and 25 threads at every sample.
