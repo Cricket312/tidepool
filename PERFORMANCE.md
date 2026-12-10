@@ -303,6 +303,8 @@ A second `tidepool-engine.exe` (`--guard`) waits on the engine's process handle 
 | Memory | 1.4 MB private, 7.9 MB working set (mostly the program file, shared with the engine) |
 | Threads, handles | 4 (Windows' own worker threads), 124 |
 
+With its hidden window for Windows ending the session (Phase 8, step 6, 2026-12-10): 1.55 MB private, 5 threads, 134 handles.
+
 ## Stress and long running (2026-12-08)
 
 The stress mix of Phase 8, step 4 (TESTING.md): 49 inputs, 16 outputs, about four routes per input, 234 effects, two test plugins, a VBAN stream sent and received on this PC, a test window open behind other windows. Scratch engine from the release build with debug information (`target\diag`); CPU from cycle counts, as a share of one core.

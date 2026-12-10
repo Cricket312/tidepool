@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod conn;
+mod session;
 mod prefs;
 mod effects;
 mod features_ui;
@@ -1254,6 +1255,8 @@ fn main() -> Result<(), slint::PlatformError> {
         },
     );
     conn.meter_hz.store(prefs.meter_hz, Ordering::Relaxed);
+    // Windows ending the session or an installer closing Tidepool.
+    let _ = session::watch(conn.quitting.clone(), true);
 
     APP.with(|a| {
         *a.borrow_mut() = Some(App {

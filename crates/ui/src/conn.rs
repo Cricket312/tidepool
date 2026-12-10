@@ -129,7 +129,7 @@ fn run(
 
         // Reader: events to the UI; signals the writer loop when the pipe ends.
         {
-            let (pipe, tx, on_event) = (pipe.clone(), tx.clone(), on_event.clone());
+            let (pipe, tx, on_event, quitting) = (pipe.clone(), tx.clone(), on_event.clone(), quitting.clone());
             std::thread::Builder::new()
                 .name("tp-ui-read".into())
                 .spawn(move || {
@@ -137,7 +137,15 @@ fn run(
                     let mut line = String::new();
                     loop {
                         match read_msg::<_, Event>(&mut r, &mut line) {
-                            Ok(Some(ev)) => on_event(ev),
+                            Ok(Some(ev)) => {
+                                // Noted here, not on the UI thread: the pipe ends right
+                                // after, and a busy UI thread mustn't let the engine be
+                                // started again meanwhile.
+                                if matches!(ev, Event::ShuttingDown) {
+                                    quitting.store(true, Ordering::Relaxed);
+                                }
+                                on_event(ev)
+                            }
                             Ok(None) => break,
                             // One unreadable message (e.g. a newer engine) must not
                             // drop the connection; skip it and keep going.
