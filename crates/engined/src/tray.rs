@@ -4,12 +4,19 @@
 //! only way to receive tray clicks). It never touches engine state directly:
 //! menu choices are sent to the control loop as `Ctl::Tray` messages, and
 //! the control loop pushes check-mark state and the tooltip back.
+//!
+//! Its window is also where Windows says the session is ending (shut down,
+//! restart, sign out, or an installer closing Tidepool through the Restart
+//! Manager). The control loop then closes as the tray's Exit does, and the
+//! window doesn't let Windows go on until it has (at most `SESSION_WAIT`):
+//! once `WM_ENDSESSION` returns, the process can be ended at any moment.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -45,13 +52,66 @@ pub enum TrayAction {
     HotkeyUp(usize),
     /// `set_hotkeys` is done: `hotkey_errors` has the outcome.
     HotkeysRegistered,
+    /// Windows is ending the session: close now, then call
+    /// `Tray::session_closed`.
+    SessionEnding(SessionEnd),
 }
+
+/// Why the session is ending (`WM_ENDSESSION`'s flags).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// Shut down or restart.
+    ShutDown,
+    /// The user is signing out.
+    SignOut,
+    /// An installer or an update asked Tidepool to close (Windows' Restart
+    /// Manager), so it can replace files that are in use.
+    Asked,
+}
+
+impl SessionEnd {
+    fn from_flags(lparam: isize) -> SessionEnd {
+        const ENDSESSION_CLOSEAPP: u32 = 0x1;
+        const ENDSESSION_LOGOFF: u32 = 0x8000_0000;
+        let flags = lparam as u32;
+        if flags & ENDSESSION_CLOSEAPP != 0 {
+            SessionEnd::Asked
+        } else if flags & ENDSESSION_LOGOFF != 0 {
+            SessionEnd::SignOut
+        } else {
+            SessionEnd::ShutDown
+        }
+    }
+
+    /// For the log: "Windows is shutting down or restarting".
+    pub fn describe(self) -> &'static str {
+        match self {
+            SessionEnd::ShutDown => "Windows is shutting down or restarting",
+            SessionEnd::SignOut => "the user is signing out of Windows",
+            SessionEnd::Asked => "an installer or update asked Tidepool to close",
+        }
+    }
+
+    /// The note a recording ends with when this closes Tidepool.
+    pub fn recording_note(self) -> &'static str {
+        match self {
+            SessionEnd::ShutDown => "stopped: Windows was shutting down",
+            SessionEnd::SignOut => "stopped: you signed out of Windows",
+            SessionEnd::Asked => "stopped: an installer or update closed Tidepool",
+        }
+    }
+}
+
+/// How long the window holds Windows back while the engine closes.
+const SESSION_WAIT: Duration = Duration::from_secs(4);
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_TRAY_REFRESH: u32 = WM_APP + 2;
 const WM_TRAY_HOTKEYS: u32 = WM_APP + 3;
 const WM_HOTKEY: u32 = 0x0312;
 const WM_TIMER: u32 = 0x0113;
+const WM_QUERYENDSESSION: u32 = 0x0011;
+const WM_ENDSESSION: u32 = 0x0016;
 /// Looks for hotkeys being let go, every 20 ms while one is down.
 const KEY_TIMER: usize = 1;
 
@@ -72,6 +132,9 @@ struct Shared {
     hotkeys: Mutex<Vec<(u32, u32, String)>>,
     /// Per hotkey, why it couldn't be registered.
     hotkey_errors: Mutex<Vec<Option<String>>>,
+    /// Set once the engine has closed for the session's end.
+    session_closed: Mutex<bool>,
+    session_cv: Condvar,
 }
 
 pub struct Tray {
@@ -126,6 +189,15 @@ impl Tray {
     /// Per hotkey of the last `set_hotkeys`, why it isn't registered.
     pub fn hotkey_errors(&self) -> Vec<Option<String>> {
         self.shared.hotkey_errors.lock().map(|e| e.clone()).unwrap_or_default()
+    }
+
+    /// The engine has closed (recordings finished, cables detached,
+    /// settings saved): a waiting `WM_ENDSESSION` lets Windows go on.
+    pub fn session_closed(&self) {
+        if let Ok(mut done) = self.shared.session_closed.lock() {
+            *done = true;
+        }
+        self.shared.session_cv.notify_all();
     }
 
     pub fn update(&self, outputs_muted: bool, mics_muted: bool, autostart: bool, tooltip: &str) {
@@ -298,6 +370,13 @@ fn send(action: TrayAction) {
     });
 }
 
+/// Until the engine says it has closed, or `SESSION_WAIT`.
+fn wait_session_closed() {
+    let Some(shared) = CTX.with(|c| c.borrow().as_ref().map(|x| x.shared.clone())) else { return };
+    let Ok(done) = shared.session_closed.lock() else { return };
+    let _ = shared.session_cv.wait_timeout_while(done, SESSION_WAIT, |closed| !*closed);
+}
+
 unsafe fn show_menu(hwnd: HWND) {
     let (out, mic, auto) = CTX.with(|c| {
         c.borrow()
@@ -388,6 +467,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TRAY_HOTKEYS => {
             register_hotkeys(hwnd);
+            LRESULT(0)
+        }
+        // Tidepool never holds up a shutdown: yes, the session may end.
+        WM_QUERYENDSESSION => LRESULT(1),
+        // It's ending (wparam 0: another app cancelled it). Close, and
+        // keep Windows waiting until that's done.
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                send(TrayAction::SessionEnding(SessionEnd::from_flags(lparam.0)));
+                wait_session_closed();
+            }
             LRESULT(0)
         }
         WM_HOTKEY => {
@@ -503,5 +593,42 @@ mod tests {
         tray.set_hotkeys(Vec::new());
         assert_eq!(next(&rx), TrayAction::HotkeysRegistered);
         assert!(tray.hotkey_errors().is_empty());
+    }
+
+    /// Windows asks whether the session may end, then ends it. The messages
+    /// go to the tray's own hidden window (as Windows would send them);
+    /// nothing is sent anywhere else, and nothing shuts down.
+    #[test]
+    fn session_end_waits_for_the_engine() {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tray = Tray::start_with(tx, false).expect("tray thread");
+        let h = tray.hwnd.load(Ordering::Acquire);
+        let ask = move |msg: u32, w: usize, l: isize| unsafe { SendMessageW(HWND(h as _), msg, Some(WPARAM(w)), Some(LPARAM(l))).0 };
+        assert_eq!(ask(WM_QUERYENDSESSION, 0, 0), 1, "Tidepool never holds up a shutdown");
+        // Another app cancelled it: nothing to do.
+        assert_eq!(ask(WM_ENDSESSION, 0, 0), 0);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        // An installer closing Tidepool through the Restart Manager: the
+        // window answers only once the engine has closed.
+        let ender = std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            ask(WM_ENDSESSION, 1, 0x1);
+            t.elapsed()
+        });
+        assert_eq!(next(&rx), TrayAction::SessionEnding(SessionEnd::Asked));
+        std::thread::sleep(Duration::from_millis(300));
+        tray.session_closed();
+        let waited = ender.join().unwrap();
+        assert!(waited >= Duration::from_millis(300) && waited < SESSION_WAIT, "{waited:?}");
+    }
+
+    #[test]
+    fn why_the_session_ends() {
+        assert_eq!(SessionEnd::from_flags(0), SessionEnd::ShutDown);
+        assert_eq!(SessionEnd::from_flags(0x8000_0000), SessionEnd::SignOut);
+        assert_eq!(SessionEnd::from_flags(0x1), SessionEnd::Asked);
+        // ENDSESSION_CRITICAL: a forced shutdown is still a shutdown.
+        assert_eq!(SessionEnd::from_flags(0x4000_0000), SessionEnd::ShutDown);
     }
 }

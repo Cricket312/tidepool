@@ -20,7 +20,7 @@ use tidepool_proto::macros::{key_code, Hotkey, MacroAction, MacroButton, MacroId
 use crate::cables::{CableEvent, CableManager};
 use crate::defaults::{DefaultsGuard, Outcome};
 use crate::plugins::{HubEvent, PluginHub, PluginMsg};
-use crate::tray::{Tray, TrayAction};
+use crate::tray::{SessionEnd, Tray, TrayAction};
 use crate::{autostart, config::ConfigStore, costs, info, ipc, procstats, warn};
 use crate::profiles::{AutoSwitcher, ProfileStore, BACKUP_EVERY};
 use crate::automation::{level_of, Holder, Run, TriggerWatch, TRIGGER_EVERY};
@@ -218,6 +218,8 @@ pub struct Server {
     /// Cached; the registry is read at start and after toggling only.
     autostart_on: bool,
     shutdown: bool,
+    /// Why Windows is ending the session, when that is why it closes.
+    session_end: Option<SessionEnd>,
     cables: CableManager,
     guard: DefaultsGuard,
     /// An unanswered permission request, re-sent to windows that connect.
@@ -348,6 +350,7 @@ impl Server {
             custom_data_dir,
             autostart_on: autostart::is_enabled(),
             shutdown: false,
+            session_end: None,
             cables,
             guard,
             pending_permission: None,
@@ -1337,6 +1340,11 @@ impl Server {
                 self.update_tray();
             }
             TrayAction::Exit => self.shutdown = true,
+            TrayAction::SessionEnding(why) => {
+                info!("{}: closing", why.describe());
+                self.session_end = Some(why);
+                self.shutdown = true;
+            }
             TrayAction::Hotkey(i) => {
                 let r = match self.hotkey_map.get(i).copied() {
                     Some(HotkeyFor::Macro(id)) => self.macro_key(id, Holder::Hotkey, true),
@@ -2223,10 +2231,15 @@ impl Server {
 
         // Tell windows this is deliberate so they close instead of
         // restarting the engine, then give the writers a moment to flush.
+        let closing = Instant::now();
         self.broadcast(&Event::ShuttingDown);
+        let note = self
+            .session_end
+            .map_or("stopped: Tidepool was closed", SessionEnd::recording_note);
         if let Some(r) = self.recording.as_mut() {
             if r.is_active() {
-                r.stop(Some("stopped: Tidepool was closed".into()));
+                r.stop(Some(note.into()));
+                info!("recording finished ({note})");
             }
             r.join();
         }
@@ -2250,6 +2263,18 @@ impl Server {
             warn!("saving config failed: {e}");
         }
         self.save_active_profile();
+        if let Some(why) = self.session_end {
+            // Windows waits for this before it ends the session, and may
+            // end the process right after: log first.
+            info!(
+                "closed for the session end in {} ms ({})",
+                closing.elapsed().as_millis(),
+                why.describe()
+            );
+            if let Some(t) = &self.tray {
+                t.session_closed();
+            }
+        }
         drop(self.tray.take());
     }
 }

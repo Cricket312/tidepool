@@ -52,6 +52,21 @@ fn spawn_engine(data_dir: &Option<String>) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("couldn't start the engine: {e}"))
 }
 
+/// True while Windows is shutting down, restarting or signing out. The
+/// engine closes itself then; starting another would only hold the
+/// session up.
+fn windows_is_ending() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+        unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Start the connection thread. `on_event` and `on_status` are called from
 /// that thread; they must hand work to the UI thread themselves. With
 /// `launch` false the window never starts an engine (demo and test windows):
@@ -96,6 +111,8 @@ fn run(
                 // Not running (or crashed): start it, at most every 5 s.
                 if !launch {
                     on_status(Status::EngineMissing("not running (this window doesn't start it)".into()));
+                } else if windows_is_ending() {
+                    on_status(Status::EngineMissing("Windows is shutting down".into()));
                 } else if last_spawn.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
                     last_spawn = Some(Instant::now());
                     if let Err(e) = spawn_engine(&data_dir) {
