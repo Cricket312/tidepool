@@ -1,0 +1,268 @@
+// Tidepool's installer and uninstaller: one small window with a page per
+// stage. Colours, type and buttons are Tidepool's own (DESIGN.md).
+
+import { Theme } from "../../ui/ui/theme.slint";
+import { PrimaryButton, GhostButton, Card, SectionTitle, Switch } from "../../ui/ui/widgets.slint";
+
+export struct LogLine {
+    text: string,
+    // 0 a step, 1 done, 2 a warning, 3 an error
+    kind: int,
+}
+
+// A choice: a switch with its title and an explanation under it.
+component Choice inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in-out property <bool> on;
+    in property <bool> enabled: true;
+    opacity: enabled ? 1 : 0.5;
+    HorizontalLayout {
+        spacing: Theme.s3;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Switch {
+                on: root.on;
+                toggled => { if (root.enabled) { root.on = !root.on; } }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.f-md;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                color: Theme.text-2;
+                font-size: Theme.f-sm;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+component Para inherits Text {
+    color: Theme.text-2;
+    font-size: Theme.f-md;
+    wrap: word-wrap;
+}
+
+export component SetupWindow inherits Window {
+    title: root.uninstall ? "Remove Tidepool" : "Tidepool setup";
+    preferred-width: 560px;
+    preferred-height: 560px;
+    min-width: 480px;
+    min-height: 460px;
+    background: Theme.bg;
+    default-font-size: Theme.f-md;
+
+    in property <bool> uninstall;
+    // 0 choices, 1 virtual cables (consent), 2 working, 3 finished
+    in property <int> page;
+    in property <string> heading;
+    in property <string> intro;
+
+    // Installing.
+    in-out property <bool> desktop;
+    in-out property <bool> autostart;
+    in-out property <bool> cables;
+    in property <bool> cables-offered;
+    in property <string> cables-status;
+
+    // Removing.
+    in property <[string]> sound-lines;
+    in-out property <bool> restore-sound: true;
+    in-out property <bool> delete-settings;
+    in property <string> settings-detail;
+    in property <bool> usbip-offered;
+    in-out property <bool> remove-usbip;
+
+    // Working and finished.
+    in property <[LogLine]> log;
+    in property <bool> failed;
+    in property <string> done-text;
+    in property <bool> start-offered;
+    in-out property <bool> start-after: true;
+
+    callback primary();
+    callback secondary();
+    callback restore-point();
+    callback open-link(string);
+
+    VerticalLayout {
+        padding: Theme.s5;
+        spacing: Theme.s4;
+
+        // Header.
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: Theme.r-md;
+                background: Theme.accent;
+                Text {
+                    text: "T";
+                    color: Theme.on-accent;
+                    font-size: 20px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.heading;
+                    color: Theme.text;
+                    font-size: Theme.f-xl;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.intro != "" && root.page != 1: Para { text: root.intro; }
+
+        // Page 0, installing: the choices.
+        if root.page == 0 && !root.uninstall: Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Theme.s4;
+                spacing: Theme.s4;
+                alignment: start;
+                Choice {
+                    title: "Desktop shortcut";
+                    detail: "Tidepool is added to the Start menu either way.";
+                    on <=> root.desktop;
+                }
+                Choice {
+                    title: "Start Tidepool with Windows";
+                    detail: "The audio engine starts in the background when you sign in (in the tray). You can change this later from the tray icon.";
+                    on <=> root.autostart;
+                }
+                if root.cables-offered: Choice {
+                    title: "Set up virtual cables";
+                    detail: "Cables (game, chat, music…) need the free usbip-win2 driver. Setup explains it on the next page before anything is downloaded.";
+                    on <=> root.cables;
+                }
+                if !root.cables-offered: Para {
+                    text: root.cables-status;
+                    font-size: Theme.f-sm;
+                }
+            }
+        }
+
+        // Page 0, removing: what happens.
+        if root.page == 0 && root.uninstall: Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Theme.s4;
+                spacing: Theme.s4;
+                alignment: start;
+                if root.sound-lines.length > 0: Choice {
+                    title: "Put back your default devices";
+                    detail: "Removing Tidepool removes its cables. " + root.sound-lines[0] + (root.sound-lines.length > 1 ? " (and " + (root.sound-lines.length - 1) + " more)" : "");
+                    on <=> root.restore-sound;
+                }
+                Choice {
+                    title: "Also delete my settings";
+                    detail: root.settings-detail;
+                    on <=> root.delete-settings;
+                }
+                if root.usbip-offered: Choice {
+                    title: "Also remove usbip-win2";
+                    detail: "The virtual cable driver. It was installed separately and other programs may use it. Its own uninstaller runs, with Windows' administrator prompt, and Windows needs a restart afterwards.";
+                    on <=> root.remove-usbip;
+                }
+            }
+        }
+
+        // Page 1: usbip-win2, before anything is downloaded.
+        if root.page == 1: Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Theme.s4;
+                spacing: Theme.s3;
+                alignment: start;
+                SectionTitle { text: "VIRTUAL CABLES NEED A DRIVER"; }
+                Para { text: "Tidepool's cables are virtual USB sound devices. Windows sees them through usbip-win2, a free, open-source driver (BSD licence) signed through Microsoft's hardware program. Tidepool doesn't install drivers itself."; }
+                Para { text: "Setup downloads usbip-win2 0.9.8.1 from its GitHub releases, checks that it is exactly the reviewed file (SHA-256) and signed by its publisher, then opens its own installer. Nothing runs if a check fails."; }
+                Para {
+                    text: "• Windows asks for administrator permission.\n• All USB 3 hubs restart during the installation: USB devices, your audio interface too, disconnect for a moment.\n• Windows needs a restart before cables work.\n• A restore point first is recommended.";
+                    color: Theme.text;
+                }
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    alignment: start;
+                    GhostButton {
+                        label: "Create a restore point…";
+                        clicked => { root.restore-point(); }
+                    }
+                    GhostButton {
+                        label: "About usbip-win2";
+                        clicked => { root.open-link("https://github.com/vadimgrn/usbip-win2"); }
+                    }
+                }
+            }
+        }
+
+        // Pages 2 and 3: the steps.
+        if root.page >= 2: Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Theme.s4;
+                spacing: Theme.s2;
+                alignment: start;
+                for line in root.log: HorizontalLayout {
+                    spacing: Theme.s2;
+                    Text {
+                        width: 14px;
+                        text: line.kind == 1 ? "✓" : line.kind == 2 ? "!" : line.kind == 3 ? "✕" : "•";
+                        color: line.kind == 1 ? Theme.ok : line.kind == 2 ? Theme.warn : line.kind == 3 ? Theme.danger : Theme.text-3;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: line.text;
+                        color: line.kind == 3 ? Theme.danger : Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+                if root.page == 3 && root.done-text != "": VerticalLayout {
+                    padding-top: Theme.s3;
+                    Para {
+                        text: root.done-text;
+                        color: root.failed ? Theme.danger : Theme.text;
+                        font-weight: 600;
+                    }
+                }
+                if root.page == 3 && root.start-offered: Choice {
+                    title: "Start Tidepool now";
+                    on <=> root.start-after;
+                }
+            }
+        }
+
+        // Buttons.
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            if root.page != 2 && root.page != 3: GhostButton {
+                label: root.page == 1 ? "Skip cables" : "Cancel";
+                clicked => { root.secondary(); }
+            }
+            if root.page != 2: PrimaryButton {
+                label: root.page == 3 ? "Close"
+                    : root.page == 1 ? "Download and install usbip-win2"
+                    : root.uninstall ? "Remove Tidepool" : "Install";
+                danger: root.uninstall && root.page == 0;
+                clicked => { root.primary(); }
+            }
+        }
+    }
+}

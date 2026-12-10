@@ -9,6 +9,7 @@ members = [
     "crates/plughost",
     "crates/proto",
     "crates/rnnoise",
+    "crates/setup",
     "crates/engine",
     "crates/engined",
     "crates/ui",

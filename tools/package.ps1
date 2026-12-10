@@ -1,0 +1,38 @@
+# Build Tidepool's installer: tidepool-setup-<version>.exe, one file with the
+# programs and licences packed in (crates/setup). Builds the release
+# programs first, at below-normal priority.
+#
+#   tools\package.ps1                         # builds into target\release
+#   tools\package.ps1 -TargetDir target\diag  # into target\diag\release instead
+#
+# A Tidepool running from the target folder locks its programs; close it
+# first (or build into another target folder).
+param([string]$TargetDir = "target", [switch]$NoBuild)
+$ErrorActionPreference = "Stop"
+$root = Split-Path $PSScriptRoot -Parent
+Set-Location $root
+$bin = Join-Path $root "$TargetDir\release"
+
+if (-not $NoBuild) {
+    cmd /c "start /belownormal /b /wait cargo build --release --target-dir `"$TargetDir`" -p tidepool-ui -p tidepool-engined -p tidepool-plughost -p tidepool-setup 2>&1" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "the build failed" }
+}
+
+$version = (Select-String -Path "$root\Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+$stage = Join-Path $bin "package\files"
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force -Confirm:$false }
+New-Item -ItemType Directory $stage | Out-Null
+foreach ($f in "tidepool.exe", "tidepool-engine.exe", "tidepool-plugin.exe") {
+    Copy-Item (Join-Path $bin $f) $stage
+}
+foreach ($f in "LICENSE-MIT", "LICENSE-APACHE") {
+    Copy-Item (Join-Path $root $f) $stage
+}
+# RNNoise's BSD notice must ship with the programs (README, Licences).
+Copy-Item (Join-Path $root "crates\rnnoise\LICENSE") (Join-Path $stage "LICENSE-rnnoise")
+
+$out = Join-Path $bin "package\tidepool-setup-$version.exe"
+& (Join-Path $bin "tidepool-setup.exe") --pack $stage $out | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "packing failed" }
+$hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+"SHA-256 $hash"

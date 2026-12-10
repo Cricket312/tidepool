@@ -301,6 +301,19 @@ egui redraws the whole UI on any change, which costs CPU whenever meters move.
 
 **Idle behaviour:** meters are unsubscribed while minimised; sessions and stats are polled only while their page is open.
 
+## Installer and uninstaller
+
+`crates/setup` builds `tidepool-setup.exe`. `tools/package.ps1` builds the release programs, then packs them and the licences into one installer, `tidepool-setup-<version>.exe`: the setup program, the files compressed (deflate, `miniz_oxide`), an index (JSON) with each file's size and SHA-256, and a footer that points at the index. The installer reads its own file back and checks every file as it unpacks it, so a damaged download is refused rather than installed.
+
+- **Per user, no administrator rights.** The programs go to `%LOCALAPPDATA%\Programs\Tidepool`, with a Start menu shortcut (a desktop one if chosen), the uninstall entry under HKEY_CURRENT_USER (Settings → Apps), and "Start with Windows" only if chosen (the same Run value as the tray item; another copy's value is left alone). Settings stay in `%APPDATA%\Tidepool`, where Tidepool already keeps them.
+- **Closing a running Tidepool** goes through the Restart Manager with Tidepool's window and engine processes, found by their program path (not by file: a Windows service can have the file open, and then the Restart Manager does nothing). The engine closes as on Windows shutdown (above); plugin hosts and the guard end after it. The installer waits up to 10 s for every program from the install folder to end.
+- **Updating** writes every file beside its old copy, then swaps them all in; if anything fails, the old copies go back, so an update never leaves a mix of versions. The record, `setup.json`, lists what was installed, plus the default devices from before Tidepool's first install (never a cable). Files the new version no longer has are removed.
+- **usbip-win2** only if the user asks, after a page that says what it is and what installing it does (USB 3 hubs restart, a Windows restart, a restore point recommended). The installer is downloaded from GitHub at the reviewed version (0.9.8.1), into a new folder of its own; it runs only if its SHA-256 is the pinned one and its Authenticode signature is valid and from its publisher (checked again right before it runs). It runs as is, its own wizard with Windows' administrator prompt, as on the development PC. A failure leaves Tidepool installed without cables.
+- **Uninstalling** (the setup program kept in the install folder; Settings → Apps runs it): Tidepool is closed (its cables detach), then the default devices that were a cable go back to what they were before Tidepool, and running apps sent to a cable follow the default again (others use the default anyway once the cable is gone). Then exactly what was installed is removed: the files the record lists and Tidepool's own programs, the shortcuts that point into the folder, Start with Windows if it starts this copy, the uninstall entry. Anything else in the folder stays (and so does the folder). Settings are deleted only if asked; recordings never. usbip-win2 is offered for removal through its own uninstaller, off by default. The uninstaller can't delete its own running file, so a hidden command prompt removes it and the folder 2 s after it exits.
+- **Test installs** (`--test-root DIR`): everything under DIR, the registry in a JSON file there, Windows' sound settings neither read nor changed, usbip-win2 never installed, and the installed programs never started (a new mix would open the real devices). `--quiet` installs or removes without the window; `--dev-page N` opens a test install's window on page N with sample contents, for screenshots.
+
+The programs aren't code-signed yet, so Windows SmartScreen warns about the installer when it comes from the internet.
+
 ## Key decisions and trade-offs
 
 | Decision | Why | Cost / revisit when |

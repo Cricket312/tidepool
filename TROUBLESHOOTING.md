@@ -45,3 +45,15 @@
 **A multichannel cable shows up as "Line (name 8ch 96k)", not "Microphone (name)".** That's deliberate for USB Audio 2.0 cables. As a microphone, Windows' default microphone processing turned every channel into stereo 48 kHz for apps; as a line input, apps get every channel. The format in the name lets each format be its own Windows device (Windows caches a device's format). Switching back to a format used before brings back its device, so apps that picked it find it again.
 
 **Windows lists old Tidepool cables as hidden devices.** Each name and each format a cable has used stays in Windows as a hidden (not present) device, like any USB device that was unplugged. They do nothing. Device Manager → View → Show hidden devices lists them; removing them there is safe but not needed.
+
+**Windows says "Windows protected your PC" when the setup starts.** The setup isn't code-signed yet, so SmartScreen warns about any downloaded copy. Check the file's SHA-256 against the one published with it (`Get-FileHash tidepool-setup-<version>.exe`), then choose *More info* → *Run anyway*. A copy you built yourself with `tools\package.ps1` doesn't get the warning.
+
+**The setup says "Tidepool didn't close".** It asks Tidepool's window and engine to close, the same way Windows does at shutdown, and waits 10 s. If something keeps them open, close Tidepool from its tray icon (*Exit Tidepool*), then try again. Nothing was changed: an update writes the new files only after the old copy has closed, and a failed update puts the old files back.
+
+**The setup says "Another copy of Tidepool is running".** Only one engine runs per user, so a second copy (for example one built from source) keeps the installed one from starting. Exit the other copy from its tray icon first. The setup leaves the other copy's files and its *Start with Windows* entry alone.
+
+**The setup couldn't install usbip-win2.** It downloads the pinned version from its GitHub release and runs it only if the SHA-256 and the Microsoft-checked signature both match; otherwise it says which check failed and runs nothing. "The administrator prompt was declined" means the Windows prompt was answered *No*: Tidepool works without cables, and the setup can be run again later to add them. DRIVER.md has the manual steps.
+
+**After removing Tidepool, its folder is still there.** The uninstaller removes only the files it installed. If you put other files in the folder, it keeps them and the folder, and says so. Your mixes, presets and logs in `%APPDATA%\Tidepool` are kept unless you ask for them to be deleted.
+
+**After removing Tidepool, the sound went to the wrong device.** The uninstaller sets back only the defaults that pointed at a Tidepool cable, to the devices that were the defaults when Tidepool was installed. If that device is gone, Windows picks one itself once the cables are removed. Choose another in Settings → System → Sound.
