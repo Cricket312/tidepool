@@ -190,6 +190,9 @@ component Matrix inherits Rectangle {
         VerticalLayout {
             spacing: Mx.gap;
             alignment: start;
+            // Scrolled to the end, the last column and row clear the bars
+            // (fluent draws them over the content's edge).
+            padding-right: 14px;
             Rectangle { height: root.title-h; }
             for r in Store.mx-rows : HorizontalLayout {
                 spacing: Mx.gap;
@@ -222,7 +225,7 @@ component Matrix inherits Rectangle {
                     }
                 }
             }
-            Rectangle { height: Theme.s3; }
+            Rectangle { height: max(Theme.s3, 14px); }
         }
     }
 }

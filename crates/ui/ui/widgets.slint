@@ -398,6 +398,8 @@ export component Dropdown inherits Rectangle {
             ScrollView {
                 VerticalLayout {
                     padding: 4px;
+                    // Keep the rows clear of the bar (over 10 rows).
+                    padding-right: root.items.length > 10 ? 14px : 4px;
                     for item[i] in root.items : Rectangle {
                         height: 28px;
                         border-radius: Theme.r-xs;
@@ -417,6 +419,26 @@ export component Dropdown inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+}
+
+// A vertical scroller whose bar sits beside the content instead of over it
+// (the fluent style overlays its bars). The scroller reaches `gutter` past
+// its own right edge, into the page's margin or a card's padding, so the
+// content keeps its right edge in line with what is above it, bar or not.
+export component PageScroll inherits Rectangle {
+    in property <length> gutter: Theme.bar;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    ScrollView {
+        x: 0;
+        y: 0;
+        width: root.width + root.gutter;
+        height: root.height;
+        HorizontalLayout {
+            padding-right: root.gutter;
+            @children
         }
     }
 }

@@ -396,6 +396,9 @@ const ROW_GAP: f32 = 14.0;
 const MARGIN: f32 = 24.0;
 /// Room above the columns.
 const TOP: f32 = 24.0;
+/// A cable's level label (routing.slint: 44 x 18, centred on its spot).
+const LABEL_W: f32 = 44.0;
+const LABEL_H: f32 = 18.0;
 
 /// Node kinds, as the page sends them.
 pub const INPUT: i32 = 1;
@@ -423,6 +426,19 @@ impl NodeBox {
     fn contains(&self, x: f32, y: f32, slack: f32) -> bool {
         x >= self.x - slack && x <= self.x + NODE_W + slack && y >= self.y - slack && y <= self.y + NODE_H + slack
     }
+}
+
+/// Where a cable's level label goes: the first of a few points along it,
+/// nearest its end first, where the label covers neither another label nor a
+/// box (ports included). None when every point does: labels piled up where
+/// cables meet, and their backgrounds blanked out the cables' ends. The
+/// matrix and the editor bar show every level anyway.
+fn label_spot(w: &WireGeom, taken: &[(f32, f32)], nodes: &[NodeBox]) -> Option<(f32, f32)> {
+    let (hw, hh) = (LABEL_W / 2.0, LABEL_H / 2.0);
+    [0.82, 0.7, 0.58, 0.46].into_iter().map(|t| w.at(t)).find(|&(x, y)| {
+        taken.iter().all(|&(lx, ly)| (x - lx).abs() >= LABEL_W + 4.0 || (y - ly).abs() >= LABEL_H + 2.0)
+            && nodes.iter().all(|n| x + hw < n.x - 8.0 || x - hw > n.x + NODE_W + 8.0 || y + hh < n.y - 2.0 || y - hh > n.y + NODE_H + 2.0)
+    })
 }
 
 /// A cable: what it connects (ROUTE, SEND, or OUTPUT for bus -> output) and
@@ -654,6 +670,7 @@ impl App {
         // its own, in the theme's text colour); levels not at 0 dB get labels.
         let mut inks = Vec::new();
         let mut labels = Vec::new();
+        let mut taken: Vec<(f32, f32)> = Vec::new();
         let mut sel_wire = PbWire::default();
         for w in &lay.wires {
             let (level, auto) = match w.kind {
@@ -674,8 +691,10 @@ impl App {
                 inks.push(Ink { p: w.p, rgba: [c.red(), c.green(), c.blue(), (alpha * 255.0).round() as u8], width: if faint { 1.5 } else { 2.0 } });
             }
             if w.kind != OUTPUT && level.abs() >= 0.05 {
-                let (x, y) = w.at(0.82);
-                labels.push(PbLabel { text: cell_db(level).into(), x, y });
+                if let Some((x, y)) = label_spot(w, &taken, &lay.nodes) {
+                    taken.push((x, y));
+                    labels.push(PbLabel { text: cell_db(level).into(), x, y });
+                }
             }
         }
         let width = lay.nodes.iter().map(|n| n.x + NODE_W).fold(0.0, f32::max) + MARGIN;
@@ -974,6 +993,35 @@ mod tests {
         let into_a1 = moved.wires.iter().find(|w| w.kind == ROUTE && w.to == a1).unwrap();
         assert_eq!(into_a1.p[3], n.in_port());
         assert_eq!(moved.node(BUS, a2), lay.node(BUS, a2), "other boxes stay put");
+    }
+
+    #[test]
+    fn cable_labels_cover_no_box_and_no_other_label() {
+        // The demo mix routes every input to every bus: 18 cables meet at
+        // three boxes, where labels used to pile up and hide the cable ends.
+        let c = demo_mix(6, 3);
+        let (lay, _) = layout(&c, &[], &HashMap::new());
+        let mut taken: Vec<(f32, f32)> = Vec::new();
+        for w in lay.wires.iter().filter(|w| w.kind != OUTPUT) {
+            if let Some(spot) = label_spot(w, &taken, &lay.nodes) {
+                taken.push(spot);
+            }
+        }
+        assert!(taken.len() >= 3, "some cables keep a label: {}", taken.len());
+        for (i, &(x, y)) in taken.iter().enumerate() {
+            for &(ox, oy) in &taken[..i] {
+                assert!((x - ox).abs() >= LABEL_W || (y - oy).abs() >= LABEL_H, "labels at ({x}, {y}) and ({ox}, {oy}) overlap");
+            }
+            for n in &lay.nodes {
+                let inside_x = x + LABEL_W / 2.0 > n.x && x - LABEL_W / 2.0 < n.x + NODE_W;
+                let inside_y = y + LABEL_H / 2.0 > n.y && y - LABEL_H / 2.0 < n.y + NODE_H;
+                assert!(!(inside_x && inside_y), "label at ({x}, {y}) covers box {}", n.key);
+            }
+        }
+        // A cable whose every spot is taken gets no label.
+        let w = lay.wires.iter().find(|w| w.kind == ROUTE).unwrap();
+        let all: Vec<(f32, f32)> = [0.82, 0.7, 0.58, 0.46].into_iter().map(|t| w.at(t)).collect();
+        assert_eq!(label_spot(w, &all, &[]), None);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Chip, HSlider, Fader, StereoMeter, HFader, HMeter, SectionTitle, Icon, Fmt, Dropdown } from "widgets.slint";
+import { Chip, HSlider, Fader, StereoMeter, HFader, HMeter, SectionTitle, Icon, Fmt, Dropdown, PageScroll } from "widgets.slint";
 import { Store, StripData, BusData, MeterData } from "store.slint";
 import { ChannelHeader } from "channel.slint";
 import { Layout, RowRef } from "layout.slint";
@@ -105,32 +105,61 @@ component CompactBus inherits Rectangle {
 }
 
 // Compact mode: the chosen inputs and outputs, faders and mutes only.
+// Both sides scroll sideways when they don't fit, as on the standard mixer.
 export component CompactMixer inherits Rectangle {
+    property <length> outputs-w: Layout.outputs-width(self.width - 1px - 2 * Theme.s3, row.preferred-width, brow.preferred-width);
+    // Placed by hand, as on the standard mixer (MixerPage).
     HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         spacing: Theme.s3;
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: Theme.s2;
             SectionTitle { text: "INPUTS"; }
-            sv := ScrollView {
-                content-width: max(self.visible-width, row.preferred-width);
-                content-height: self.visible-height;
-                row := HorizontalLayout {
-                    height: sv.visible-height;
-                    spacing: 8px;
-                    alignment: start;
-                    for idx in Layout.compact-strips : CompactStrip { data: Store.strips[idx]; meter: Store.strip-meters[idx]; }
+            Rectangle {
+                vertical-stretch: 1;
+                sv := ScrollView {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height + Theme.bar;
+                    content-width: max(self.visible-width, row.preferred-width);
+                    content-height: self.visible-height;
+                    row := HorizontalLayout {
+                        y: 0;   // at the top (a fixed-size child is centred otherwise)
+                        height: sv.visible-height - Theme.bar;
+                        spacing: 8px;
+                        alignment: start;
+                        for idx in Layout.compact-strips : CompactStrip { data: Store.strips[idx]; meter: Store.strip-meters[idx]; }
+                    }
                 }
             }
         }
         Rectangle { width: 1px; background: Theme.border; }
         VerticalLayout {
+            width: root.outputs-w;
             spacing: Theme.s2;
             SectionTitle { text: "OUTPUTS"; }
-            HorizontalLayout {
-                spacing: 8px;
+            Rectangle {
                 vertical-stretch: 1;
-                for idx in Layout.compact-buses : CompactBus { data: Store.buses[idx]; meter: Store.bus-meters[idx]; }
+                bsv := ScrollView {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height + Theme.bar;
+                    content-width: max(self.visible-width, brow.preferred-width);
+                    content-height: self.visible-height;
+                    brow := HorizontalLayout {
+                        y: 0;   // at the top (a fixed-size child is centred otherwise)
+                        height: bsv.visible-height - Theme.bar;
+                        spacing: 8px;
+                        alignment: start;
+                        for idx in Layout.compact-buses : CompactBus { data: Store.buses[idx]; meter: Store.bus-meters[idx]; }
+                    }
+                }
             }
         }
     }
@@ -368,7 +397,9 @@ component RowAdd inherits Rectangle {
 
 // Vertical mode's mixer: inputs and outputs as rows, for portrait screens.
 export component MixerRows inherits Rectangle {
-    sv := ScrollView {
+    PageScroll {
+        width: 100%;
+        height: 100%;
         col := VerticalLayout {
             spacing: Rows.gap;
             alignment: start;

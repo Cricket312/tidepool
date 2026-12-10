@@ -59,4 +59,15 @@ export global Layout {
     public pure function drag-target(from: int, offset: length, pitch: length, count: int) -> int {
         return clamp(from + round(offset / pitch), 0, count - 1);
     }
+
+    // The outputs' share of a mixer's width (`room`, both sides together).
+    // When inputs and outputs don't both fit, the inputs keep 60 % (or all
+    // they need, if less, or more if the outputs need less than 40 %) and
+    // both sides scroll, so neither is squeezed into a sliver.
+    public pure function outputs-width(room: length, inputs: length, outputs: length) -> length {
+        if (inputs + outputs <= room) {
+            return outputs;
+        }
+        return max(0px, room - max(min(inputs, room * 0.6), room - outputs));
+    }
 }

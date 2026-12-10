@@ -1,9 +1,9 @@
 // Settings: appearance, the interface, profiles, MIDI, optional features, the
 // engine, presets, plugin folders, about.
 
-import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Dropdown, Switch, Card, PrimaryButton, GhostButton, Field, Chip } from "widgets.slint";
+import { Dropdown, Switch, Card, PrimaryButton, GhostButton, Field, Chip, PageScroll } from "widgets.slint";
 import { Layout } from "layout.slint";
 import { Store } from "store.slint";
 import { PageHeader } from "pages.slint";
@@ -242,7 +242,7 @@ component Swatch inherits Rectangle {
 export component SettingsPage inherits VerticalLayout {
     spacing: Theme.s4;
     PageHeader { title: "Settings"; subtitle: "Appearance, the interface, profiles, MIDI controllers, other apps and optional features. Audio settings live on the Audio page."; }
-    ScrollView {
+    PageScroll {
         VerticalLayout {
             spacing: Theme.s3;
             alignment: start;

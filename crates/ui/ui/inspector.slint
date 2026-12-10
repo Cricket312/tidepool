@@ -1,6 +1,5 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Chip, ParamRow, Dropdown, Switch, SectionTitle, Icon, Card, PrimaryButton, GhostButton, NameEntry } from "widgets.slint";
+import { Chip, ParamRow, Dropdown, Switch, SectionTitle, Icon, Card, PrimaryButton, GhostButton, NameEntry, PageScroll } from "widgets.slint";
 import { Store, BandHandle, ParamData } from "store.slint";
 import { Layout } from "layout.slint";
 
@@ -284,7 +283,7 @@ export component InspectorPanel inherits Rectangle {
 
         // The tabs scroll when the panel is short (in vertical mode it sits
         // under the rows, at a height of its own).
-        ScrollView {
+        PageScroll {
             vertical-stretch: 1;
             VerticalLayout {
                 alignment: start;

@@ -55,6 +55,10 @@ export global Theme {
     out property <length> s3: round(12px * density / 1px) * 1px;
     out property <length> s4: round(16px * density / 1px) * 1px;
     out property <length> s5: round(24px * density / 1px) * 1px;
+    // Room for a scroll bar. The fluent style draws its 14 px bars over the
+    // edge of the content, so scrolling areas keep this much beside it,
+    // in the margin (PageScroll in widgets.slint).
+    out property <length> bar: min(14px, s4);
 
     // Type scale (scaled by the text size setting).
     out property <length> f-xs: 10px * text-scale;

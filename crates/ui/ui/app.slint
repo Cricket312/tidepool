@@ -60,9 +60,12 @@ component NavButton inherits Rectangle {
         if Layout.nav-labels : Text {
             text: root.label;
             color: root.active ? Theme.accent : Theme.text-3;
-            font-size: 9px * Theme.text-scale;
+            // The sidebar keeps its width, so the label grows only a little
+            // with the text size ("Diagnostics" fits at 10 px); wider fonts elide.
+            font-size: min(9px * Theme.text-scale, 10px);
             font-weight: 600;
             horizontal-alignment: center;
+            overflow: elide;
         }
     }
     ta := TouchArea {

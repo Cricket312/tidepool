@@ -1,6 +1,5 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Chip, HSlider, Dropdown, Switch, SectionTitle, Card, PrimaryButton, GhostButton, NameEntry, ParamRow, Field } from "widgets.slint";
+import { Chip, HSlider, Dropdown, Switch, SectionTitle, Card, PrimaryButton, GhostButton, NameEntry, ParamRow, Field, PageScroll } from "widgets.slint";
 import { Store, SessionData, DevRow, StatItem, CableRow, PresetRow, RecTrackRow, MacroTile } from "store.slint";
 
 export component PageHeader inherits VerticalLayout {
@@ -81,7 +80,7 @@ export component AppsPage inherits VerticalLayout {
         title: "Apps";
         subtitle: "Apps currently using audio, with Windows' own per-app volume and mute. + Strip gives an app its own mixer strip (captured from the app itself, wherever it plays). The app is still heard where it plays: to avoid hearing it twice, play it into a Tidepool cable, or route its strip only to buses you don't listen to.";
     }
-    ScrollView {
+    PageScroll {
         VerticalLayout {
             spacing: Theme.s2;
             alignment: start;
@@ -301,7 +300,7 @@ export component AudioPage inherits VerticalLayout {
         title: "Audio";
         subtitle: "Choose the device behind each input strip and output bus. The first bus with a device is the engine's clock; other devices are drift-corrected against it.";
     }
-    ScrollView {
+    PageScroll {
         VerticalLayout {
             spacing: Theme.s2;
             alignment: start;
@@ -473,7 +472,6 @@ export component AudioPage inherits VerticalLayout {
 
 component StatTile inherits Rectangle {
     in property <StatItem> item;
-    height: 76px;
     border-radius: Theme.r-md;
     background: Theme.card;
     border-width: 1px;
@@ -488,22 +486,26 @@ component StatTile inherits Rectangle {
 }
 
 export component DiagnosticsPage inherits VerticalLayout {
+    // Tiles grow with the text size and density (76 px at the defaults), so
+    // their last line stays inside.
+    property <length> tile-h: max(76px, 2 * Theme.s3 + 4px + (2 * Theme.f-xs + 20px * Theme.text-scale) * 1.2);
     spacing: Theme.s4;
     PageHeader {
         title: "Diagnostics";
         subtitle: "Live measurements from the engine and this window. Updated once a second, only while this page is open.";
     }
-    ScrollView {
+    PageScroll {
         VerticalLayout {
             spacing: Theme.s2;
             alignment: start;
             Rectangle {
-                height: ceil(Store.stats.length / 4) * 84px;
+                height: ceil(Store.stats.length / 4) * (root.tile-h + 8px);
                 for st[i] in Store.stats : StatTile {
                     item: st;
                     x: mod(i, 4) * (parent.width + 8px) / 4;
-                    y: floor(i / 4) * 84px;
+                    y: floor(i / 4) * (root.tile-h + 8px);
                     width: (parent.width - 24px) / 4;
+                    height: root.tile-h;
                 }
             }
             Rectangle { height: Theme.s2; }
@@ -523,6 +525,11 @@ export component DiagnosticsPage inherits VerticalLayout {
                     Text { text: st.hint; color: Theme.text-3; font-size: Theme.f-sm; vertical-alignment: center; width: 220px; overflow: elide; }
                 }
             }
+            if Store.streams.length == 0 : Text {
+                text: "No devices are open. Choose them on the Audio page.";
+                color: Theme.text-3;
+                font-size: Theme.f-md;
+            }
         }
     }
 }
@@ -535,7 +542,7 @@ export component RecordPage inherits VerticalLayout {
         title: "Record";
         subtitle: "Record inputs and outputs to WAV files: one stereo file per track, all exactly in sync, in a new folder for each recording.";
     }
-    ScrollView {
+    PageScroll {
         VerticalLayout {
             spacing: Theme.s3;
             alignment: start;
@@ -641,7 +648,7 @@ export component MacrosPage inherits VerticalLayout {
         PrimaryButton { label: "Add button"; clicked => { Store.macro-add(); } }
         if Store.macro-tiles.length > 0 : GhostButton { label: Store.macro-editing ? "Done" : "Edit buttons"; clicked => { Store.macro-edit-toggle(); } }
     }
-    ScrollView {
+    PageScroll {
         vertical-stretch: 1;
         VerticalLayout {
             spacing: Theme.s3;

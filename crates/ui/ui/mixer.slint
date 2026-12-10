@@ -289,68 +289,98 @@ component AddTile inherits Rectangle {
 }
 
 export component MixerPage inherits Rectangle {
+    // Both sides scroll sideways when they don't fit (Layout.outputs-width
+    // shares the room). Each scroller reaches into the margin below the
+    // cards, so its bar sits there instead of over the mute buttons.
+    property <length> outputs-w: Layout.outputs-width(self.width - 1px - 2 * Theme.s4, row.preferred-width, brow.preferred-width);
+    // Placed by hand: the page's size comes from the window, not from its
+    // contents (the share above depends on that size).
     HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         spacing: Theme.s4;
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: Theme.s2;
             SectionTitle { text: "INPUTS"; }
-            sv := ScrollView {
-                content-width: max(self.visible-width, row.preferred-width);
-                content-height: self.visible-height;
-                row := HorizontalLayout {
-                    height: sv.visible-height;
-                    spacing: 10px;
-                    alignment: start;
-                    for s[i] in Store.strips : StripView {
-                        data: s;
-                        index: i;
-                        count: Store.strips.length;
-                        meter: Store.strip-meters[i];
-                        selected: Store.selected-kind == 1 && Store.selected-id == s.id;
-                    }
-                    AddTile { clicked => { Store.add-strip(); } }
-                }
-                // Where a dragged strip would land.
-                if Layout.drag-kind == 1 : Rectangle {
-                    property <int> t: Layout.drag-target(Layout.drag-from, Layout.drag-offset, Layout.strip-width + Pitch.gap, Store.strips.length);
-                    x: max(0px, (t > Layout.drag-from ? t + 1 : t) * (Layout.strip-width + Pitch.gap) - Pitch.gap / 2 - 1.5px);
+            Rectangle {
+                vertical-stretch: 1;
+                sv := ScrollView {
+                    x: 0;
                     y: 0;
-                    width: 3px;
-                    height: sv.visible-height;
-                    border-radius: 1.5px;
-                    background: Theme.accent;
-                    visible: t != Layout.drag-from;
+                    width: parent.width;
+                    height: parent.height + Theme.bar;
+                    content-width: max(self.visible-width, row.preferred-width);
+                    content-height: self.visible-height;
+                    row := HorizontalLayout {
+                        y: 0;   // at the top (a fixed-size child is centred otherwise)
+                        height: sv.visible-height - Theme.bar;
+                        spacing: 10px;
+                        alignment: start;
+                        for s[i] in Store.strips : StripView {
+                            data: s;
+                            index: i;
+                            count: Store.strips.length;
+                            meter: Store.strip-meters[i];
+                            selected: Store.selected-kind == 1 && Store.selected-id == s.id;
+                        }
+                        AddTile { clicked => { Store.add-strip(); } }
+                    }
+                    // Where a dragged strip would land.
+                    if Layout.drag-kind == 1 : Rectangle {
+                        property <int> t: Layout.drag-target(Layout.drag-from, Layout.drag-offset, Layout.strip-width + Pitch.gap, Store.strips.length);
+                        x: max(0px, (t > Layout.drag-from ? t + 1 : t) * (Layout.strip-width + Pitch.gap) - Pitch.gap / 2 - 1.5px);
+                        y: 0;
+                        width: 3px;
+                        height: sv.visible-height - Theme.bar;
+                        border-radius: 1.5px;
+                        background: Theme.accent;
+                        visible: t != Layout.drag-from;
+                    }
                 }
             }
         }
         Rectangle { width: 1px; background: Theme.border; }
         VerticalLayout {
+            width: root.outputs-w;
             spacing: Theme.s2;
             SectionTitle { text: "OUTPUTS"; }
             Rectangle {
                 vertical-stretch: 1;
-                HorizontalLayout {
-                    spacing: Pitch.gap;
-                    for b[i] in Store.buses : BusView {
-                        data: b;
-                        index: i;
-                        count: Store.buses.length;
-                        meter: Store.bus-meters[i];
-                        limiting: Store.bus-limiting[i];
-                        selected: Store.selected-kind == 2 && Store.selected-id == b.id;
-                    }
-                    AddTile { clicked => { Store.add-bus(); } }
-                }
-                if Layout.drag-kind == 2 : Rectangle {
-                    property <int> t: Layout.drag-target(Layout.drag-from, Layout.drag-offset, Pitch.bus-width + Pitch.gap, Store.buses.length);
-                    x: max(0px, (t > Layout.drag-from ? t + 1 : t) * (Pitch.bus-width + Pitch.gap) - Pitch.gap / 2 - 1.5px);
+                bsv := ScrollView {
+                    x: 0;
                     y: 0;
-                    width: 3px;
-                    height: parent.height;
-                    border-radius: 1.5px;
-                    background: Theme.accent;
-                    visible: t != Layout.drag-from;
+                    width: parent.width;
+                    height: parent.height + Theme.bar;
+                    content-width: max(self.visible-width, brow.preferred-width);
+                    content-height: self.visible-height;
+                    brow := HorizontalLayout {
+                        y: 0;   // at the top (a fixed-size child is centred otherwise)
+                        height: bsv.visible-height - Theme.bar;
+                        spacing: Pitch.gap;
+                        alignment: start;
+                        for b[i] in Store.buses : BusView {
+                            data: b;
+                            index: i;
+                            count: Store.buses.length;
+                            meter: Store.bus-meters[i];
+                            limiting: Store.bus-limiting[i];
+                            selected: Store.selected-kind == 2 && Store.selected-id == b.id;
+                        }
+                        AddTile { clicked => { Store.add-bus(); } }
+                    }
+                    if Layout.drag-kind == 2 : Rectangle {
+                        property <int> t: Layout.drag-target(Layout.drag-from, Layout.drag-offset, Pitch.bus-width + Pitch.gap, Store.buses.length);
+                        x: max(0px, (t > Layout.drag-from ? t + 1 : t) * (Pitch.bus-width + Pitch.gap) - Pitch.gap / 2 - 1.5px);
+                        y: 0;
+                        width: 3px;
+                        height: bsv.visible-height - Theme.bar;
+                        border-radius: 1.5px;
+                        background: Theme.accent;
+                        visible: t != Layout.drag-from;
+                    }
                 }
             }
         }
