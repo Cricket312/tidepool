@@ -723,3 +723,15 @@ The user ran the setup built in part 3 (`tidepool-setup-0.1.0.exe`, unchanged si
 | Default devices after removal | Unchanged (none had been on a cable): the same four, 0 Tidepool cables |
 | Found | The part 3 notes gave the uninstaller as 12.3 MB; it's 11.2 MB (corrected above) |
 | Not tried for real | usbip-win2 installed or removed by the setup (installed here already, so the setup skipped it); removal while cables are in use or defaults are on a cable; SmartScreen on a downloaded copy (a copy built here has no download mark, so no warning) |
+
+## Phase 8, step 7: the user documentation (2026-12-11)
+
+Documentation only; no code changed, so no tests were run. GUIDE.md and the reworked TROUBLESHOOTING.md were checked against the code rather than from memory:
+
+| Check | Result |
+|---|---|
+| Every page, tab, button, menu item and message the guide quotes | Found in the interface's files (`crates/ui/ui/*.slint`, the window's source lists, the tray menu, the setup window) with the same wording: for example the cable status *Connected · Speakers and Microphone ready*, *Key (sidechain)*, the macro action *Connect an input to an output*, *Back up now* and *Restore…* |
+| The starting layout the guide describes | Matches `MixerConfig::default_layout` (Microphone and Input 2; A1 Main on the default device, A2 with none; nothing routed) |
+| Figures in the limitations | From PERFORMANCE.md (latencies, background CPU and memory) and FEATURES.md (what hasn't been tried on real hardware) |
+| Found while checking | Four statements in the first draft were wrong and were corrected before committing: *Low* output latency is already the default; a surround output skips its effect chain (it doesn't run it in stereo); the uninstaller also sends running apps on a cable back to the default device; VBAN hasn't been tried with Voicemeeter itself |
+| Not done | Screenshots in the guide; a read-through by someone new to Tidepool |

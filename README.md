@@ -2,7 +2,7 @@
 
 A lightweight Windows audio mixer and routing engine: a native replacement for Voicemeeter and Equalizer APO, with a Patchd-inspired interface. Rust audio engine, Slint interface, no accounts or telemetry; no network access unless you switch on network audio (VBAN, local network only).
 
-> **Status (2026-12-11): Phases 1–7 are done; Phase 8 (optimisation, installer, release) is in progress: steps 1–6 of 8 (profiling; rendering and responsiveness; failure tests; stress and long running; a visual design review; the installer) are done. Every resource target is met (PERFORMANCE.md); meters no longer redraw when nothing changed and a moving meter costs about half what it did, scrolling the patchbay of a large mix costs about a tenth of what it did, and a fader move or a click shows in about 2.5 ms (meters on) instead of 10–11. Failure tests (a frozen or killed window, a crashed engine, crashing and hanging plugins, missing and unplugged devices, sleep and wake, a damaged config, a detached cable) never stopped the audio beyond what failed; the seven problems they showed are fixed (TESTING.md), among them an engine that crashed while the window was closed staying down (a small guard process now starts it again) and a detached cable staying gone. A 49 × 16 stress mix under heavy use for 30 minutes, then in the background for over two hours, had no output glitches and showed no growth in memory, handles or threads; it found a VBAN input that stopped on every second change to the mix (fixed). The design review went through every page in both themes and every mode: many outputs no longer squeeze the inputs into a sliver (both sides scroll), scroll bars no longer cover buttons, and patchbay labels no longer hide the cable ends. Step 6 added an installer and uninstaller (below), installed and removed on a real PC: per user, usbip-win2 only if asked and after checking the download, and the uninstaller puts back default devices left on a Tidepool cable. Tidepool also closes cleanly when Windows shuts down or an installer asks it to (a recording is finished, cables detached, the reason logged). Phase 7 (customisation and integrations) brought appearance settings (themes, accent, text size, density, corners, scale, fonts), interface modes (compact, vertical, minimal and performance modes, drag to reorder, a window layout per mode), optional features (switch off plugins, network audio, recording, hotkeys, other apps, diagnostics, automatic profiles, level triggers or MIDI, with each one's measured cost), profiles (whole setups switched by hand, hotkey, macro button or the API, or on their own while an app runs or a device is plugged in; export, import and daily backups; switching without clicks), automation (hold buttons for push-to-talk, sequences with waits, buttons pressed by a level, changing an output's device, restarting the engine), MIDI controllers (learn a control; faders, knobs, encoders and buttons; lights and motor faders follow the mix) and integrations (other apps are asked about once; a Rust client library; what the macro pad and Aqua Glass need).** Phase 5 finished with VST3 plugin hosting; Phase 6 added multitrack recording, macro buttons, channel remapping, exclusive mode, surround buses, optional ASIO support, VBAN network audio, and a virtual ASIO prototype that showed it needs no kernel driver. A real engine runs today: device capture and playback, a mixer with strips and buses, effect chains with 20 built-in effects (including sidechain compression, ducking and noise suppression) and **VST3 plugins** (each in its own process, so a crashing plugin can't take the mix down), presets, multitrack recording, real meters, per-route latency compensation, per-app processing, submixes and mix-minus, **virtual audio cables** (USB/IP, no custom driver, Secure Boot stays on), a routing matrix and patchbay, and a local API. ASIO is an optional module (below). Early, unreleased software: no release yet (the installer can be built, below). See [FEATURES.md](FEATURES.md) for exact status and [ROADMAP.md](ROADMAP.md) for the plan.
+> **Status (2026-12-11): Phases 1–7 are done; Phase 8 (optimisation, installer, release) is in progress: steps 1–7 of 8 (profiling; rendering and responsiveness; failure tests; stress and long running; a visual design review; the installer; user documentation) are done. Every resource target is met (PERFORMANCE.md); meters no longer redraw when nothing changed and a moving meter costs about half what it did, scrolling the patchbay of a large mix costs about a tenth of what it did, and a fader move or a click shows in about 2.5 ms (meters on) instead of 10–11. Failure tests (a frozen or killed window, a crashed engine, crashing and hanging plugins, missing and unplugged devices, sleep and wake, a damaged config, a detached cable) never stopped the audio beyond what failed; the seven problems they showed are fixed (TESTING.md), among them an engine that crashed while the window was closed staying down (a small guard process now starts it again) and a detached cable staying gone. A 49 × 16 stress mix under heavy use for 30 minutes, then in the background for over two hours, had no output glitches and showed no growth in memory, handles or threads; it found a VBAN input that stopped on every second change to the mix (fixed). The design review went through every page in both themes and every mode: many outputs no longer squeeze the inputs into a sliver (both sides scroll), scroll bars no longer cover buttons, and patchbay labels no longer hide the cable ends. Step 6 added an installer and uninstaller (below), installed and removed on a real PC: per user, usbip-win2 only if asked and after checking the download, and the uninstaller puts back default devices left on a Tidepool cable. Tidepool also closes cleanly when Windows shuts down or an installer asks it to (a recording is finished, cables detached, the reason logged). Step 7 added a user guide ([GUIDE.md](GUIDE.md)) with step-by-step recipes and an honest list of limitations, and sorted the troubleshooting by topic. Phase 7 (customisation and integrations) brought appearance settings (themes, accent, text size, density, corners, scale, fonts), interface modes (compact, vertical, minimal and performance modes, drag to reorder, a window layout per mode), optional features (switch off plugins, network audio, recording, hotkeys, other apps, diagnostics, automatic profiles, level triggers or MIDI, with each one's measured cost), profiles (whole setups switched by hand, hotkey, macro button or the API, or on their own while an app runs or a device is plugged in; export, import and daily backups; switching without clicks), automation (hold buttons for push-to-talk, sequences with waits, buttons pressed by a level, changing an output's device, restarting the engine), MIDI controllers (learn a control; faders, knobs, encoders and buttons; lights and motor faders follow the mix) and integrations (other apps are asked about once; a Rust client library; what the macro pad and Aqua Glass need).** Phase 5 finished with VST3 plugin hosting; Phase 6 added multitrack recording, macro buttons, channel remapping, exclusive mode, surround buses, optional ASIO support, VBAN network audio, and a virtual ASIO prototype that showed it needs no kernel driver. A real engine runs today: device capture and playback, a mixer with strips and buses, effect chains with 20 built-in effects (including sidechain compression, ducking and noise suppression) and **VST3 plugins** (each in its own process, so a crashing plugin can't take the mix down), presets, multitrack recording, real meters, per-route latency compensation, per-app processing, submixes and mix-minus, **virtual audio cables** (USB/IP, no custom driver, Secure Boot stays on), a routing matrix and patchbay, and a local API. ASIO is an optional module (below). Early, unreleased software: no release yet (the installer can be built, below). See [FEATURES.md](FEATURES.md) for exact status and [ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Phases
 
@@ -15,7 +15,7 @@ A lightweight Windows audio mixer and routing engine: a native replacement for V
 | 5 | Advanced effects and VST3 | ✅ Done: chains, 20 built-in effects, sidechain and ducking, noise suppression, presets, live editors, latency compensation, VST3 hosting |
 | 6 | Voicemeeter feature parity | ✅ Done: multitrack recording, macro buttons, channel remapping, WASAPI exclusive, surround buses, ASIO (optional module), VBAN, virtual ASIO (feasibility prototype) |
 | 7 | Customisation and integrations (themes, profiles, MIDI, macro pad) | ✅ Done: appearance, interface modes, optional features, profiles, automation, MIDI, integrations (app access, client library, macro pad, Aqua Glass) |
-| 8 | Optimisation, installer, release | 🟡 **In progress**, 6 of 8 steps: profiling, rendering and responsiveness, failure tests, stress and long running, the design review, and the installer and uninstaller done; user docs and release next |
+| 8 | Optimisation, installer, release | 🟡 **In progress**, 7 of 8 steps: profiling, rendering and responsiveness, failure tests, stress and long running, the design review, the installer and uninstaller, and the user guide done; acceptance tests and release next |
 
 ## What works now
 
@@ -40,7 +40,23 @@ A lightweight Windows audio mixer and routing engine: a native replacement for V
 - The audio engine runs as its own background process. Closing, minimising or crashing the window never interrupts audio, and the window restarts the engine if the engine dies.
 - Settings are saved automatically, written crash-safely, with a last-known-good backup.
 
-## Build
+## Getting started
+
+Install Tidepool with its setup (below), open it from the Start menu, and read the **[user guide](GUIDE.md)**: how inputs, outputs and routes work, step-by-step recipes (your microphone to Discord, EQ for one app, a stream mix for OBS, push-to-talk, recording), running in the background, uninstalling, and what Tidepool can't do yet ([limitations](GUIDE.md#limitations)). If something goes wrong: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+## Install
+
+There's no published release yet, so build the setup yourself (it needs the tools listed under [Build](#build)):
+
+```
+powershell -ExecutionPolicy Bypass -File tools\package.ps1
+```
+
+This builds the release programs and `target\release\package\tidepool-setup-<version>.exe`, a single installer. It installs Tidepool for the current user (`%LOCALAPPDATA%\Programs\Tidepool`, a Start menu shortcut, an entry in Settings → Apps) without administrator rights, and closes a running Tidepool first. Virtual cables need the usbip-win2 driver: the installer offers it, explains what installing it does, and runs its official installer only after checking that the download is exactly the reviewed release and signed by its publisher. The uninstaller (Settings → Apps) removes what was installed and puts back the default devices that were a Tidepool cable; your settings stay unless you choose to delete them, and recordings always stay. The programs aren't code-signed yet, so Windows SmartScreen may warn about a downloaded installer ("More info" → "Run anyway"). Details: [ARCHITECTURE.md](ARCHITECTURE.md#installer-and-uninstaller).
+
+## For developers
+
+### Build
 
 Requirements: Windows 11 x64, Rust (stable, MSVC), Visual Studio 2022 Build Tools (C++ workload, Windows SDK).
 
@@ -48,31 +64,21 @@ Requirements: Windows 11 x64, Rust (stable, MSVC), Visual Studio 2022 Build Tool
 cargo build --release
 ```
 
-Outputs `target/release/tidepool.exe` (window) and `target/release/tidepool-engine.exe` (engine).
+Outputs `target/release/tidepool.exe` (window), `target/release/tidepool-engine.exe` (engine), `target/release/tidepool-plugin.exe` (VST3 plugin host) and `target/release/tidepool-setup.exe` (the setup program, without the programs packed in; `tools\package.ps1` makes the installer).
 
-## Install
-
-```
-powershell -ExecutionPolicy Bypass -File tools\package.ps1
-```
-
-builds the release programs and `target\release\package\tidepool-setup-<version>.exe`, a single installer. It installs Tidepool for the current user (`%LOCALAPPDATA%\Programs\Tidepool`, a Start menu shortcut, an entry in Settings → Apps) without administrator rights, and closes a running Tidepool first. Virtual cables need the usbip-win2 driver: the installer offers it, explains what installing it does, and runs its official installer only after checking that the download is exactly the reviewed release and signed by its publisher. The uninstaller (Settings → Apps) removes what was installed and puts back the default devices that were a Tidepool cable; your settings stay unless you choose to delete them, and recordings always stay. The programs aren't code-signed yet, so Windows SmartScreen may warn about a downloaded installer ("More info" → "Run anyway"). Details: [ARCHITECTURE.md](ARCHITECTURE.md#installer-and-uninstaller).
-
-## Run
+### Run from the build
 
 ```
 target\release\tidepool.exe
 ```
 
-The window starts the engine if it isn't running. Settings live in `%APPDATA%\Tidepool`. For development, keep data inside the project instead:
+The window starts the engine if it isn't running. Settings live in `%APPDATA%\Tidepool`, the same folder an installed copy uses. For development, keep data inside the project instead:
 
 ```
 target\release\tidepool.exe --data-dir "C:\dev\voicemeeter thing\.devdata"
 ```
 
-Closing the window leaves the engine running in the background, with a tray icon. Left-click the icon to reopen the mixer; right-click it for mute all outputs, mute microphones, restart audio, start with Windows (off by default), and exit. To stop audio completely, use the tray's **Exit Tidepool** or **Settings → Stop engine and quit**.
-
-In the mixer, double-click a strip or bus name to rename it. Right-click a strip (or use its ⋮ button) for colour, move left/right, and remove.
+Only one engine runs per Windows account, so exit an installed copy (tray → **Exit Tidepool**) before running one from the build, and the other way round. Using Tidepool (the window, the tray, everyday tasks) is in [GUIDE.md](GUIDE.md).
 
 ### Engine command line (testing and scripting)
 
@@ -96,7 +102,7 @@ tidepool-engine --record-from CABLE_ID SECONDS
 
 `--dev-page N`, `--dev-select strip:ID|bus:ID`, `--dev-tab N` open a page or selection on launch (used for scripted screenshots). `--renderer femtovg` switches to GPU rendering.
 
-## Repository layout
+### Repository layout
 
 | Path | What it is |
 |---|---|
@@ -118,7 +124,7 @@ tidepool-engine --record-from CABLE_ID SECONDS
 
 ## Documentation
 
-[ARCHITECTURE](ARCHITECTURE.md) · [ROADMAP](ROADMAP.md) · [FEATURES](FEATURES.md) · [PERFORMANCE](PERFORMANCE.md) · [DRIVER](DRIVER.md) · [API](API.md) · [TESTING](TESTING.md) · [TROUBLESHOOTING](TROUBLESHOOTING.md) · [DESIGN](DESIGN.md)
+**For users:** [GUIDE](GUIDE.md) · [TROUBLESHOOTING](TROUBLESHOOTING.md) · [FEATURES](FEATURES.md). **Technical:** [ARCHITECTURE](ARCHITECTURE.md) · [ROADMAP](ROADMAP.md) · [PERFORMANCE](PERFORMANCE.md) · [DRIVER](DRIVER.md) · [API](API.md) · [TESTING](TESTING.md) · [DESIGN](DESIGN.md)
 
 ## Licensing
 
