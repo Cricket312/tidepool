@@ -247,7 +247,7 @@ Tidepool is early, unreleased software. In particular:
 - **Virtual cables need usbip-win2,** a third-party driver installed with administrator permission. At most 8 cables. Windows keeps a cable's first name, so after renaming one, some apps show the old name ([TROUBLESHOOTING.md](TROUBLESHOOTING.md)).
 - **An app on its own input** (*+ Strip* on the Apps page) is still heard where it plays, and arrives about 55 ms late. A cable (see [Give one app its own EQ](#give-one-app-its-own-eq)) avoids both.
 - **One Tidepool per Windows account.** A second copy can't run at the same time.
-- **Not yet tried on real hardware:** several output devices at once (drift correction was tested in simulation), exclusive mode on a device, surround output on real surround speakers, MIDI controllers, and network audio with another device.
+- **Not yet tried on real hardware:** several output devices at once (drift correction was tested in simulation), exclusive mode on a device, surround output on real surround speakers, MIDI controllers, and network audio with another device. VST3 hosting has run only Tidepool's own test plugin, not plugins from other makers.
 - **Surround outputs** (quad, 5.1, 7.1) skip their effect chain: effects work on stereo outputs only. Their meters and recordings show a stereo downmix.
 - **Not included:** ASIO support is an optional module in a separate build (it's GPLv3, see [README.md](README.md#licensing)); a virtual ASIO driver for DAWs exists only as a prototype; there are no channel groups or linked faders yet; only VST3 plugins (not VST2 or CLAP); recordings are WAV only.
 - **Sample rates:** the engine runs at 44.1, 48 or 96 kHz (cables can use up to 192 kHz).

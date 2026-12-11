@@ -199,6 +199,7 @@ fn shell_open(target: &str) {
 
 fn run_window(p: Places, payload: Option<Payload>, dev_page: Option<i32>) -> Result<(), slint::PlatformError> {
     let ui = SetupWindow::new()?;
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
     let log = Rc::new(VecModel::<LogLine>::default());
     ui.set_log(ModelRc::from(log.clone()));
     match &payload {

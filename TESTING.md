@@ -47,12 +47,13 @@
 
 ## Acceptance tests (spec §24): plan and status (Phase 8, step 8)
 
-Written 2026-12-11; the user approved starting with the silent tests, which passed the same day (part 1, below). Each test is in one of four groups:
+Written 2026-12-11; the user approved starting with the silent tests, which passed the same day (part 1, below). Each test is in one of five groups:
 
 - **Done:** shown in earlier phases (the section named).
 - **Silent:** Claude runs it alone, on a scratch engine (`TIDEPOOL_INSTANCE=test`, its own data folder, port 3250) with test tones, outputs with no device and no cables, and clicks posted only to its own test window. Nothing is heard, and no Windows setting changes.
 - **With the user:** on the user's own Tidepool and apps, with the user at the PC. It uses the cables and routing already set up (Desktop Audio for the game, Browser, Aqua Glass, and the Microphone cable Discord records from), so no new devices appear in Windows. The user hears their own apps as usual; Tidepool plays no test sounds.
 - **Needs something not here:** hardware this PC doesn't have, or something to install first (the user decides).
+- **Skipped:** optional tests the user chose not to run before the release (2026-12-11). What they would have shown is listed as untried in GUIDE.md (Limitations) and in the release notes.
 
 | # | Test (spec §24) | Shown so far | Still to do | Group |
 |---|---|---|---|---|
@@ -64,13 +65,13 @@ Written 2026-12-11; the user approved starting with the silent tests, which pass
 | 6 | Microphone and game as separate OBS sources | Cables carry any mix (Phase 3) | Two outputs into two cables, two OBS *Audio Input Capture* sources, each showing only its own audio. Needs OBS, and two cables: the user's Microphone cable and one more (a new Windows device; Tidepool switches the default back) | With the user (if OBS is installed) |
 | 7 | Music left out of the broadcast mix, still heard on headphones | Mixer tests. **Silent part passed** (part 1): the music pitch at −20.0 dB in Headphones and Speakers, none in Broadcast (−137 dB) | With the user: music routed to A1 only, Discord's input test hears none of it | With the user |
 | 8 | One app to several destinations at independent volumes | Per-route levels (Phase 1). **Passed silently** (part 1): one tone routed at 0, −6 and −20 dB measured −20.0, −26.0 and −40.0 dB | — | Done (silent) |
-| 9 | Several hardware outputs at once without accumulating drift | Drift correction in simulation (±100 ppm, 120 s); bridges between the cables' timer and the headphones' clock held 0 underruns in normal use over 30 minutes (stability run 3) | A one-hour run with a second real output: silence played to the Scarlett's output beside the headphones, the bridge's fill and correction logged each minute. The Scarlett's playback side has to be at 48 kHz first (Windows Sound settings or Focusrite Control), as its recording side is | Needs the user's OK (silent) |
+| 9 | Several hardware outputs at once without accumulating drift | Drift correction in simulation (±100 ppm, 120 s); bridges between the cables' timer and the headphones' clock held 0 underruns in normal use over 30 minutes (stability run 3) | A one-hour run with a second real output: silence played to the Scarlett's output beside the headphones, the bridge's fill and correction logged each minute. The Scarlett's playback side has to be at 48 kHz first (Windows Sound settings or Focusrite Control), as its recording side is | Skipped |
 | 10 | Audio continues with the interface closed | Phase 1, Phase 8 step 3 | — | Done |
 | 11 | All mixer settings restored after restarting Windows | Saving and loading (Phase 1); a damaged file (Phase 8 step 3) | Across one of the user's nightly shutdowns: the saved mix noted before (file only), then compared after the user starts Tidepool the next day; the log shows each cable and device back with no warnings, and the user checks the window | With the user |
 | 12 | Recovers safely from disconnected audio devices | The user's microphone unplugged twice, sleep and wake (Phase 8 step 3) | — | Done |
 | 13 | Several independent tracks recorded at once | Recorder tests and a simulated restart (Phase 6). **Silent part passed** (part 1): seven tracks at once, the same length to the frame, each holding only what it should, sample-aligned (every pitch's phase the same in every file to 0.01 sample) | With the user: their microphone and an app recorded, played back by them | With the user |
-| 14 | Supported VST3 effects load and process | Tidepool's own test plugin, crash and hang included (Phase 5) | A real third-party plugin: there are none on this PC. The user installs a free VST3 effect of their choice; it's scanned, loaded and run on silence or a test tone into an output with no device | Needs an install |
-| 15 | Mixer control through MIDI and a local API | API: the macro pad and Aqua Glass example clients (Phase 7); MIDI: unit tests and the engine's messages | MIDI with a real controller, or a virtual MIDI port (loopMIDI, an install) plus a program that sends from it | Needs hardware or an install |
+| 14 | Supported VST3 effects load and process | Tidepool's own test plugin, crash and hang included (Phase 5) | A real third-party plugin: there are none on this PC. The user installs a free VST3 effect of their choice; it's scanned, loaded and run on silence or a test tone into an output with no device | Skipped |
+| 15 | Mixer control through MIDI and a local API | API: the macro pad and Aqua Glass example clients (Phase 7); MIDI: unit tests and the engine's messages | MIDI with a real controller, or a virtual MIDI port (loopMIDI, an install) plus a program that sends from it | Skipped |
 | 16 | Routing configured through the mixer, the matrix and the patchbay | **Passed silently** (part 1): a connection made in each view and checked in the engine; removed by double-click in the matrix and the patchbay; a submix made and removed in the matrix. **Found and fixed:** double-click to remove never worked in the matrix | — | Done (silent) |
 | 17 | Audio engine restarted without losing settings | Phase 1, Phase 8 step 3 | — | Done |
 | 18 | Low-resource background operation | 0.4 % of one core, 11.7 MB (PERFORMANCE.md) | — | Done |
@@ -86,10 +87,10 @@ Written 2026-12-11; the user approved starting with the silent tests, which pass
 
 **Order:**
 1. ✅ **Silent, Claude alone:** #2, #4, #5, #7, #8 and #13 in one recording check (tones in, every output recorded, each file checked for which pitches it holds and how loud), then #16 and #20. Done (part 1).
-2. **Release preparation that needs no decision:** Slint's attribution in the setup window; draft release notes (what works, the limitations from GUIDE.md, the SHA-256).
+2. ✅ **Release preparation that needs no decision:** Slint's attribution in the setup window (an About screen) and the "Made with Slint" badge in README.md; the release notes (CHANGELOG.md); programs built without paths from the builder's user profile (part 2).
 3. **With the user, about 30 minutes:** #1, #2, #3, #4, #7 and #13 with their apps; #26 afterwards.
 4. **With the user, when convenient:** #11 across a nightly shutdown; #27 with a game; #6 if OBS is installed.
-5. **Only if the user wants them:** #9 (silent, after setting the Scarlett to 48 kHz), #14 (a plugin install), #15 (a controller or loopMIDI), an overnight soak (leaving the PC on).
+5. **Skipped** (the user's choice, 2026-12-11): #9 (silent, after setting the Scarlett to 48 kHz), #14 (a plugin install), #15 (a controller or loopMIDI), an overnight soak (leaving the PC on).
 
 **Release (the user decides each):** whether and when to publish v0.1.0 as a GitHub pre-release with the setup and its SHA-256; code signing (a certificate or Azure Trusted Signing costs money and needs identity checks) or shipping unsigned with the SmartScreen note already in GUIDE.md and TROUBLESHOOTING.md.
 
@@ -817,3 +818,16 @@ A scratch engine (`TIDEPOOL_INSTANCE=test`, its own data folder, port 3250) with
 |---|---|
 | Unit tests | 297 in the release build (1 new in the window); the debug run passes all 296 it runs |
 | Scratch engine log | No warnings or errors; stopped cleanly |
+
+## Phase 8, step 8, part 2: release preparation (2026-12-11)
+
+The user chose to skip the optional tests (#9 several real outputs, #14 a third-party VST3 plugin, #15 MIDI hardware, an overnight soak); GUIDE.md (Limitations) and the release notes list what they would have shown as untried.
+
+| Check | Result |
+|---|---|
+| Slint's attribution in the setup | The setup's first page (install or uninstall) and its last page have an **About** button; it shows the version, the licences and Slint's About panel, and **Back** returns. Tried on a test install of the packed setup, `target\diag` and the final build: About and Back only, nothing installed (the test folder stayed empty). The panel's SVG logo brings Slint's SVG renderer into the setup program: 11.2 → 14.1 MB, the whole setup 26.5 → 29.4 MB |
+| "Made with Slint" badge | At the top of README.md and at the end of the release notes (Slint's other way to give the attribution: on the page the programs are downloaded from); the image is Slint's own, linked from its repository |
+| **Found and fixed:** the user name in the programs | A release build named the Windows user about 711 times in the window, 65 in the engine, 7 in the plugin host and 710 in the setup: dependencies' source paths under Cargo's folder in the user profile, kept for panic messages. `tools\package.ps1` now maps the user profile, Cargo's folder and the project folder to neutral names (`--remap-path-prefix`, given through `CARGO_ENCODED_RUSTFLAGS` because the project path has a space), and refuses to pack a program that still contains the profile's path (it refused the earlier build, as it should). Cargo's own `trim-paths` isn't stable in Cargo 1.100 |
+| The final build (`target\release`) | `tidepool-setup-0.1.0.exe`, 29.4 MB, SHA-256 `9cc2424097349f0329314a3ecbfc1eed0a634117e83fd762192012a30c88555e`. Neither the four programs nor the packed setup contain the user name, `Users\` or the project path; the only match for the name's letters is the public repository's address |
+| The final engine on the silent scratch mix | Started as the test instance (no device on any output, no cables), with its guard: every level as in part 1 (the processed "microphone" −24.9 dB), 2.1 % of one core, 18.8 MB; stopped cleanly with no warnings or errors in the log |
+| Unit tests | 298 pass in the debug run (296 and 2 documentation tests), 7 ignored as before |

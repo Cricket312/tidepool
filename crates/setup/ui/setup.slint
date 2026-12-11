@@ -3,6 +3,7 @@
 
 import { Theme } from "../../ui/ui/theme.slint";
 import { PrimaryButton, GhostButton, Card, SectionTitle, Switch } from "../../ui/ui/widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
 
 export struct LogLine {
     text: string,
@@ -62,6 +63,10 @@ export component SetupWindow inherits Window {
     default-font-size: Theme.f-md;
 
     in property <bool> uninstall;
+    in property <string> version;
+    // The About card (Tidepool, its licences and Slint's attribution) in
+    // place of the page while it's open.
+    property <bool> about;
     // 0 choices, 1 virtual cables (consent), 2 working, 3 finished
     in property <int> page;
     in property <string> heading;
@@ -127,10 +132,10 @@ export component SetupWindow inherits Window {
             }
         }
 
-        if root.intro != "" && root.page != 1: Para { text: root.intro; }
+        if !root.about && root.intro != "" && root.page != 1: Para { text: root.intro; }
 
         // Page 0, installing: the choices.
-        if root.page == 0 && !root.uninstall: Card {
+        if !root.about && root.page == 0 && !root.uninstall: Card {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Theme.s4;
@@ -159,7 +164,7 @@ export component SetupWindow inherits Window {
         }
 
         // Page 0, removing: what happens.
-        if root.page == 0 && root.uninstall: Card {
+        if !root.about && root.page == 0 && root.uninstall: Card {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Theme.s4;
@@ -184,7 +189,7 @@ export component SetupWindow inherits Window {
         }
 
         // Page 1: usbip-win2, before anything is downloaded.
-        if root.page == 1: Card {
+        if !root.about && root.page == 1: Card {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Theme.s4;
@@ -213,7 +218,7 @@ export component SetupWindow inherits Window {
         }
 
         // Pages 2 and 3: the steps.
-        if root.page >= 2: Card {
+        if !root.about && root.page >= 2: Card {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Theme.s4;
@@ -248,15 +253,47 @@ export component SetupWindow inherits Window {
             }
         }
 
+        // About: Tidepool, its licences, and Slint's attribution (its
+        // royalty-free licence asks for the AboutSlint widget in an About
+        // screen).
+        if root.about: Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Theme.s4;
+                spacing: Theme.s3;
+                alignment: start;
+                SectionTitle { text: "ABOUT"; }
+                Para {
+                    text: "Tidepool " + root.version + ", an audio mixer and router for Windows. Tidepool's own code is under the MIT or Apache 2.0 licence, at your option. Its noise suppression is RNNoise (BSD 3-Clause). The licence texts are installed with Tidepool.";
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    GhostButton {
+                        label: "Project page";
+                        clicked => { root.open-link("https://github.com/Cricket312/tidepool"); }
+                    }
+                }
+                AboutSlint { height: 120px; }
+            }
+        }
+
         // Buttons.
         HorizontalLayout {
             spacing: Theme.s2;
-            alignment: end;
-            if root.page != 2 && root.page != 3: GhostButton {
+            if !root.about && (root.page == 0 || root.page == 3): GhostButton {
+                label: "About";
+                clicked => { root.about = true; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.about: PrimaryButton {
+                label: "Back";
+                clicked => { root.about = false; }
+            }
+            if !root.about && root.page != 2 && root.page != 3: GhostButton {
                 label: root.page == 1 ? "Skip cables" : "Cancel";
                 clicked => { root.secondary(); }
             }
-            if root.page != 2: PrimaryButton {
+            if !root.about && root.page != 2: PrimaryButton {
                 label: root.page == 3 ? "Close"
                     : root.page == 1 ? "Download and install usbip-win2"
                     : root.uninstall ? "Remove Tidepool" : "Install";
