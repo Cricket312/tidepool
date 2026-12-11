@@ -55,6 +55,20 @@ fn refusal(cfg: &MixerConfig, cmd: &Command) -> Option<String> {
     cfg.clone().apply(cmd).err()
 }
 
+/// A matrix row's cells, in the model that row already has when it's the same
+/// row with as many cells: updated in place, so the window keeps each cell's
+/// item. A new model would make Slint build every cell again, and a click
+/// (which selects, so the matrix refreshes) would then leave the second click
+/// of a double-click on a new cell, which counts it as a first click: the
+/// double-click to remove a connection never happened.
+fn keep_cells(cur: &ModelRc<MxRow>, index: usize, id: u32, cells: Vec<MxCell>) -> ModelRc<MxCell> {
+    use slint::Model;
+    match cur.row_data(index).filter(|r| r.id == id as i32) {
+        Some(old) => crate::reuse_model(old.cells, cells),
+        None => ModelRc::new(VecModel::from(cells)),
+    }
+}
+
 fn route_cell(cfg: &MixerConfig, s: &StripConfig, b: &BusConfig, selected: bool) -> MxCell {
     let mut cell = MxCell { selected, ..Default::default() };
     if let Some(r) = s.route(b.id) {
@@ -129,35 +143,44 @@ impl App {
                 mm: b.mix_minus.is_some(),
             })
             .collect();
+        let (cur_rows, cur_send_rows) = (store.get_mx_rows(), store.get_mx_send_rows());
         let rows: Vec<MxRow> = cfg
             .strips
             .iter()
-            .map(|s| MxRow {
+            .enumerate()
+            .map(|(i, s)| MxRow {
                 id: s.id as i32,
                 name: s.name.clone().into(),
                 color: view::color(&s.color),
                 sub: view::source_label(s, cfg, &self.devices).into(),
-                cells: ModelRc::new(VecModel::from(
-                    cfg.buses.iter().map(|b| with_focus(route_cell(cfg, s, b, sel == Some((ROUTE, s.id, b.id))), (ROUTE, s.id, b.id))).collect::<Vec<_>>(),
-                )),
+                cells: keep_cells(
+                    &cur_rows,
+                    i,
+                    s.id,
+                    cfg.buses.iter().map(|b| with_focus(route_cell(cfg, s, b, sel == Some((ROUTE, s.id, b.id))), (ROUTE, s.id, b.id))).collect(),
+                ),
             })
             .collect();
         let send_rows: Vec<MxRow> = cfg
             .buses
             .iter()
-            .map(|from| MxRow {
+            .enumerate()
+            .map(|(i, from)| MxRow {
                 id: from.id as i32,
                 name: from.name.clone().into(),
                 color: view::color(&from.color),
                 sub: view::output_label(from, cfg, &self.devices).into(),
-                cells: ModelRc::new(VecModel::from(
-                    cfg.buses.iter().map(|to| with_focus(send_cell(cfg, from, to, sel == Some((SEND, from.id, to.id))), (SEND, from.id, to.id))).collect::<Vec<_>>(),
-                )),
+                cells: keep_cells(
+                    &cur_send_rows,
+                    i,
+                    from.id,
+                    cfg.buses.iter().map(|to| with_focus(send_cell(cfg, from, to, sel == Some((SEND, from.id, to.id))), (SEND, from.id, to.id))).collect(),
+                ),
             })
             .collect();
         store.set_mx_cols(crate::reuse_model(store.get_mx_cols(), cols));
-        store.set_mx_rows(crate::reuse_model(store.get_mx_rows(), rows));
-        store.set_mx_send_rows(crate::reuse_model(store.get_mx_send_rows(), send_rows));
+        store.set_mx_rows(crate::reuse_model(cur_rows, rows));
+        store.set_mx_send_rows(crate::reuse_model(cur_send_rows, send_rows));
         let (section, row, col) = self.focus_cell(cfg).map(|(s, r, c)| (s, r as i32, c as i32)).unwrap_or((1, -1, -1));
         store.set_mx_focus_section(section);
         store.set_mx_focus_row(row);
@@ -938,6 +961,24 @@ mod tests {
         let back = send_cell(&c, b2, b1, false);
         assert_eq!(back.state, 4);
         assert!(back.hint.contains("loop"), "{}", back.hint);
+    }
+
+    #[test]
+    fn a_rows_cells_keep_their_model_so_a_double_click_reaches_the_same_cell() {
+        use slint::Model;
+        let cell = |selected| MxCell { selected, ..Default::default() };
+        let row = |id, cells: ModelRc<MxCell>| MxRow { id, cells, ..Default::default() };
+        let first = ModelRc::new(VecModel::from(vec![cell(false), cell(false)]));
+        let cur: ModelRc<MxRow> = ModelRc::new(VecModel::from(vec![row(7, first.clone())]));
+        // The first click selects the cell, and the matrix refreshes: the same
+        // row's cells stay in the same model, updated in place.
+        let kept = keep_cells(&cur, 0, 7, vec![cell(true), cell(false)]);
+        assert!(kept == first, "a new model would make the window build every cell again");
+        assert!(first.row_data(0).unwrap().selected);
+        // Another row in that place, or another number of cells: a new model.
+        assert!(keep_cells(&cur, 0, 8, vec![cell(false), cell(false)]) != first);
+        assert!(keep_cells(&cur, 0, 7, vec![cell(false)]) != first);
+        assert!(keep_cells(&cur, 1, 7, vec![cell(false), cell(false)]) != first);
     }
 
     #[test]
