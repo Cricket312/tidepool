@@ -694,11 +694,11 @@ An installer (or an update) closes running programs through Windows' Restart Man
 
 ## Phase 8, step 6, part 3: the installer and uninstaller (2026-12-10)
 
-`tools/package.ps1 -TargetDir target\diag` built the release programs and packed them, with the three licence files, into `tidepool-setup-0.1.0.exe` (26.5 MB; the setup program alone is 12.3 MB, the programs 42 MB unpacked). Everything below ran as test installs (`--test-root` in the scratchpad: the registry in a file there, Windows' sound settings neither read nor changed), so nothing was installed on this PC. Engines started from a test install used the silent scratch config (`TIDEPOOL_INSTANCE=test`, no device on the output).
+`tools/package.ps1 -TargetDir target\diag` built the release programs and packed them, with the three licence files, into `tidepool-setup-0.1.0.exe` (26.5 MB; the setup program alone is 11.2 MB, the programs 42 MB unpacked). Everything below ran as test installs (`--test-root` in the scratchpad: the registry in a file there, Windows' sound settings neither read nor changed), so nothing was installed on this PC. Engines started from a test install used the silent scratch config (`TIDEPOOL_INSTANCE=test`, no device on the output).
 
 | Check | Result |
 |---|---|
-| Install, quietly | Exit code 0 in 1.2 s. The programs, the licences, the uninstaller (the setup program without the packed files, 12.3 MB) and `setup.json` in `Programs\Tidepool`; a Start menu shortcut to `tidepool.exe`; the uninstall entry (name, version, icon, location, uninstall and quiet uninstall commands, size, no modify or repair); no Run value |
+| Install, quietly | Exit code 0 in 1.2 s. The programs, the licences, the uninstaller (the setup program without the packed files, 11.2 MB) and `setup.json` in `Programs\Tidepool`; a Start menu shortcut to `tidepool.exe`; the uninstall entry (name, version, icon, location, uninstall and quiet uninstall commands, size, no modify or repair); no Run value |
 | Update while the installed window, engine and guard ran | Exit code 0 in 1.0 s. The Restart Manager closed all three (engine log: "an installer or update asked Tidepool to close", closed in 108 ms; the guard after it); the engine's exit code 0; then the files were replaced |
 | Remove, from the installed uninstaller, quietly, with its engine running | Exit code 0: the engine closed (exit code 0), the files, shortcut and uninstall entry removed, and 2 s after the uninstaller exited, it and the folder were gone too. Settings kept |
 | The window: install, then Close | Clicks posted to the setup window only. Install showed each step, then "Tidepool is installed."; Close ended it with exit code 0. The files were in place |
@@ -709,3 +709,17 @@ An installer (or an update) closes running programs through Windows' Restart Man
 | Found: the RNNoise notice wasn't packed | The README says its BSD notice must ship with the programs; the package now includes it (`LICENSE-rnnoise`) |
 | Not tested yet | A real install on this PC (the real registry, Start menu and Settings → Apps; recording and putting back real default devices; real cables during removal); running usbip-win2's installer or uninstaller from the setup; SmartScreen on a downloaded installer; Windows ending the session with an installed Tidepool |
 | Unit tests, all | 296 in the release build (18 new in the setup); the debug run passes all 295 it runs |
+
+## Phase 8, step 6, part 4: a real install (2026-12-11)
+
+The user ran the setup built in part 3 (`tidepool-setup-0.1.0.exe`, unchanged since) on this PC and clicked through it; the results were checked between steps by reading the folders, the shortcut, the registry and the engine's log. Before starting, the settings folder (`%APPDATA%\Tidepool`) turned out to exist already: a starting mix from a two-minute engine run weeks before, with nothing routed and no cables, so the installed copy would stay silent.
+
+| Check | Result |
+|---|---|
+| Install from the setup window (no desktop shortcut, *Start with Windows* off) | The three programs, the uninstaller, the three licences and `setup.json` in `Programs\Tidepool`; a Start menu shortcut to `tidepool.exe` (working folder the install folder); the Settings → Apps entry with the version, the size (52,398 KB), an uninstall and a quiet uninstall command, and Modify and Repair hidden; no desktop shortcut and no *Start with Windows* entry, as chosen |
+| What the install recorded | The four default devices (playback and recording, normal and for calls: the headphones and the USB interface's microphone); usbip-win2 not installed by it |
+| The installed Tidepool, opened from the Start menu for about a minute, then *Exit Tidepool* | Started from the install folder with its guard, loaded the existing mix (the old file kept as `config.json.bak`, the mix saved in the current format), 48 kHz, made its first daily backup. An app that connects to Tidepool (Aqua Glass) was asked about, as the installed copy keeps its own list of allowed apps. Stopped cleanly on Exit; no Tidepool process left, the guard included |
+| Remove from Settings → Apps, settings kept | The install folder gone (the uninstaller included, after it exited), the Start menu shortcut and the Settings → Apps entry gone; the settings folder kept, as chosen |
+| Default devices after removal | Unchanged (none had been on a cable): the same four, 0 Tidepool cables |
+| Found | The part 3 notes gave the uninstaller as 12.3 MB; it's 11.2 MB (corrected above) |
+| Not tried for real | usbip-win2 installed or removed by the setup (installed here already, so the setup skipped it); removal while cables are in use or defaults are on a cable; SmartScreen on a downloaded copy (a copy built here has no download mark, so no warning) |
