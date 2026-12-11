@@ -20,18 +20,15 @@ use std::time::Duration;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, GetDC, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, KillTimer, PostMessageW, PostQuitMessage,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, KillTimer, LoadImageW, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TrackPopupMenu, TranslateMessage,
-    HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, TPM_BOTTOMALIGN,
+    HICON, IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, TPM_BOTTOMALIGN,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP,
     WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
@@ -237,71 +234,11 @@ impl Drop for Tray {
     }
 }
 
-/// Draw the app icon (seafoam rounded square with a white wave) at `size`
-/// pixels, 4x supersampled for smooth edges.
-unsafe fn make_icon(size: i32) -> Option<HICON> {
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: size,
-            biHeight: -size, // top-down
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let hdc = GetDC(None);
-    let color = CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
-    ReleaseDC(None, hdc);
-    let px = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
-    let s = size as f32;
-    let radius = 0.26;
-    let ss = 4;
-    for y in 0..size {
-        for x in 0..size {
-            let (mut cover, mut wave) = (0.0f32, 0.0f32);
-            for sy in 0..ss {
-                for sx in 0..ss {
-                    let u = (x as f32 + (sx as f32 + 0.5) / ss as f32) / s;
-                    let v = (y as f32 + (sy as f32 + 0.5) / ss as f32) / s;
-                    // Rounded square in [0.04, 0.96].
-                    let (lo, hi) = (0.04 + radius, 0.96 - radius);
-                    let dx = (u - u.clamp(lo, hi)).abs();
-                    let dy = (v - v.clamp(lo, hi)).abs();
-                    if (dx * dx + dy * dy).sqrt() <= radius {
-                        cover += 1.0;
-                        let wy = 0.52 + 0.14 * ((u - 0.16) / 0.68 * std::f32::consts::TAU).sin();
-                        if (u > 0.16 && u < 0.84) && (v - wy).abs() < 0.065 {
-                            wave += 1.0;
-                        }
-                    }
-                }
-            }
-            let n = (ss * ss) as f32;
-            let a = cover / n;
-            let w = wave / n;
-            // Gradient from #3ddbb5 (top-left) to #23a487 (bottom-right).
-            let t = (x + y) as f32 / (2.0 * s);
-            let (r0, g0, b0) = (0x3d as f32 + (0x23 - 0x3d) as f32 * t, 0xdb as f32 + (0xa4 - 0xdb) as f32 * t, 0xb5 as f32 + (0x87 - 0xb5) as f32 * t);
-            let mix = if a > 0.0 { w / a } else { 0.0 };
-            let r = r0 + (255.0 - r0) * mix;
-            let g = g0 + (255.0 - g0) * mix;
-            let b = b0 + (255.0 - b0) * mix;
-            let a8 = (a * 255.0) as u32;
-            // Icons expect premultiplied BGRA.
-            let pm = |c: f32| ((c * a) as u32).min(255);
-            px[(y * size + x) as usize] = (a8 << 24) | (pm(r) << 16) | (pm(g) << 8) | pm(b);
-        }
-    }
-    let mask = CreateBitmap(size, size, 1, 1, None);
-    let ii = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
-    let icon = CreateIconIndirect(&ii).ok();
-    let _ = DeleteObject(color.into());
-    let _ = DeleteObject(mask.into());
-    icon
+/// Tidepool's icon at `size` pixels, from the engine's own resources
+/// (`assets/tidepool.res`, linked in by the build script; resource ID 1).
+unsafe fn load_icon(hinst: windows::Win32::Foundation::HMODULE, size: i32) -> Option<HICON> {
+    let h = LoadImageW(Some(hinst.into()), PCWSTR(1 as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).ok()?;
+    Some(HICON(h.0))
 }
 
 fn wide_into(dst: &mut [u16], s: &str) {
@@ -342,7 +279,9 @@ unsafe fn run(tx: Sender<Ctl>, shared: Arc<Shared>, hwnd_out: Arc<AtomicIsize>, 
         return;
     };
     let size = GetSystemMetrics(SM_CXSMICON).max(16);
-    let Some(icon) = make_icon(size) else {
+    // Tests run without the tray icon, and their programs have no icon resource.
+    let icon = if show_icon { load_icon(hinst, size) } else { Some(HICON::default()) };
+    let Some(icon) = icon else {
         let _ = DestroyWindow(hwnd);
         let _ = ready.send(false);
         return;

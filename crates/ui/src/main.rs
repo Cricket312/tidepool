@@ -27,6 +27,7 @@ mod record_ui;
 mod cable_tiles;
 mod routing;
 mod view;
+mod window_icon;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

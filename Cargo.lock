@@ -4214,14 +4214,14 @@ dependencies = [
 
 [[package]]
 name = "tidepool-asio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "tidepool-asio-virtual"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tidepool-asio",
  "tidepool-plugipc",
@@ -4230,14 +4230,14 @@ dependencies = [
 
 [[package]]
 name = "tidepool-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tidepool-proto",
 ]
 
 [[package]]
 name = "tidepool-dsp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "realfft",
  "serde",
@@ -4246,7 +4246,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rtrb",
  "tidepool-asio",
@@ -4260,7 +4260,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-engined"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4273,7 +4273,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-plughost"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tidepool-plugipc",
@@ -4284,7 +4284,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-plugipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4293,7 +4293,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4303,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-rnnoise"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nnnoiseless",
  "realfft",
@@ -4311,7 +4311,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-setup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "slint",
@@ -4338,14 +4338,14 @@ dependencies = [
 
 [[package]]
 name = "tidepool-usbip"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "tidepool-vst3-test"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "vst3",
  "windows",

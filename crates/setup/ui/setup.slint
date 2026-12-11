@@ -110,14 +110,18 @@ export component SetupWindow inherits Window {
                 width: 36px;
                 height: 36px;
                 border-radius: Theme.r-md;
-                background: Theme.accent;
-                Text {
-                    text: "T";
-                    color: Theme.on-accent;
-                    font-size: 20px;
-                    font-weight: 800;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                // Tidepool's logo, as on the window's own header (app.slint)
+                // and in its icon (tools/make-icon.ps1).
+                background: @linear-gradient(135deg, Theme.accent 0%, Theme.accent.darker(0.35) 100%);
+                Path {
+                    commands: "M2 14 C5 8 8 8 11 14 C14 20 17 20 22 12 M2 19 C5 14 8 14 11 19";
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Theme.on-accent;
+                    stroke-width: 1.7px;
+                    fill: transparent;
+                    width: 22px;
+                    height: 22px;
                 }
             }
             VerticalLayout {

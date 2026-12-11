@@ -1,7 +1,8 @@
 //! Tidepool's installer and uninstaller (SPEC §21, ROADMAP Phase 8 step 6).
 //!
 //! - `tidepool-setup` (with files packed in): install or update, with a
-//!   window. `--quiet` installs with the defaults and no window.
+//!   window. `--quiet` installs with the defaults and no window;
+//!   `--autostart` and `--desktop-shortcut` add those two choices to it.
 //! - `tidepool-setup --uninstall [--quiet]`: remove (the copy kept in the
 //!   install folder; Settings → Apps runs it).
 //! - `tidepool-setup --pack DIR OUT.exe`: make an installer from the files
@@ -24,6 +25,9 @@ mod shortcut;
 mod uninstall;
 mod usbip;
 mod verify;
+// The window's title-bar and taskbar icons, the same code as Tidepool's window.
+#[path = "../../ui/src/window_icon.rs"]
+mod window_icon;
 #[cfg(test)]
 mod tests;
 
@@ -79,7 +83,7 @@ fn main() {
         match (places(&args), payload) {
             (Err(e), _) | (_, Err(e)) => fail(quiet, e),
             (Ok(_), Ok(None)) => fail(quiet, "This copy of the setup has no Tidepool files packed in. To remove Tidepool, use Settings → Apps.".into()),
-            (Ok(p), Ok(Some(payload))) if quiet => report(install_quiet(p, &payload)),
+            (Ok(p), Ok(Some(payload))) if quiet => report(install_quiet(p, &payload, &args)),
             (Ok(p), Ok(Some(payload))) => ui_result(run_window(p, Some(payload), dev_page(&args))),
         }
     };
@@ -149,10 +153,12 @@ fn com() -> Option<tidepool_engine::win::ComGuard> {
     tidepool_engine::win::ComGuard::init_sta().ok()
 }
 
-fn install_quiet(mut p: Places, payload: &Payload) -> Result<(), String> {
+fn install_quiet(mut p: Places, payload: &Payload, args: &[String]) -> Result<(), String> {
     let _com = com();
-    let autostart = p.reg.get(reg::RUN_KEY, reg::RUN_VALUE).is_some_and(|c| p.is_ours(&c));
-    let opts = install::Options { desktop_shortcut: false, autostart };
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    // An update keeps *Start with Windows* as it was.
+    let autostart = flag("--autostart") || p.reg.get(reg::RUN_KEY, reg::RUN_VALUE).is_some_and(|c| p.is_ours(&c));
+    let opts = install::Options { desktop_shortcut: flag("--desktop-shortcut"), autostart };
     let out = install::install(&mut p, payload, &opts, &mut |l| println!("{l}"))?;
     println!("Tidepool is installed");
     for n in out.notes {
@@ -200,6 +206,13 @@ fn shell_open(target: &str) {
 fn run_window(p: Places, payload: Option<Payload>, dev_page: Option<i32>) -> Result<(), slint::PlatformError> {
     let ui = SetupWindow::new()?;
     ui.set_version(env!("CARGO_PKG_VERSION").into());
+    {
+        use slint::winit_030::{EventResult, WinitWindowAccessor};
+        ui.window().on_winit_window_event(|win, _| {
+            win.with_winit_window(window_icon::ensure);
+            EventResult::Propagate
+        });
+    }
     let log = Rc::new(VecModel::<LogLine>::default());
     ui.set_log(ModelRc::from(log.clone()));
     match &payload {

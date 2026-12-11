@@ -552,7 +552,10 @@ pub fn connect(ui: &crate::AppWindow) {
     // Windows' light/dark mode changed, or the window came forward (the
     // accent colour may have changed meanwhile): check again. No polling.
     use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
-    ui.window().on_winit_window_event(|_, ev| {
+    ui.window().on_winit_window_event(|win, ev| {
+        if !matches!(ev, WindowEvent::CursorMoved { .. }) {
+            win.with_winit_window(crate::window_icon::ensure);
+        }
         match ev {
             WindowEvent::RedrawRequested => {
                 crate::Laps::mark("redraw");

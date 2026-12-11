@@ -831,3 +831,17 @@ The user chose to skip the optional tests (#9 several real outputs, #14 a third-
 | The final build (`target\release`) | `tidepool-setup-0.1.0.exe`, 29.4 MB, SHA-256 `9cc2424097349f0329314a3ecbfc1eed0a634117e83fd762192012a30c88555e`. Neither the four programs nor the packed setup contain the user name, `Users\` or the project path; the only match for the name's letters is the public repository's address |
 | The final engine on the silent scratch mix | Started as the test instance (no device on any output, no cables), with its guard: every level as in part 1 (the processed "microphone" −24.9 dB), 2.1 % of one core, 18.8 MB; stopped cleanly with no warnings or errors in the log |
 | Unit tests | 298 pass in the debug run (296 and 2 documentation tests), 7 ignored as before |
+
+## Phase 8, step 8, part 4: an icon, and the user's install (2026-12-11)
+
+Version 0.1.1 (not published yet): Tidepool's own icon, and two options for quiet installs. Built with `tools\package.ps1 -TargetDir target\diag`: `tidepool-setup-0.1.1.exe`, 29.6 MB, SHA-256 `89153779511dcf152ddcb885f8927eb3ee138850a9baa06a0c6508ced1c51e94`.
+
+| Check | Result |
+|---|---|
+| The icon (`tools\make-icon.ps1`) | Drawn at 16, 20, 24, 32, 40, 48, 64 and 256 px and checked on a dark and a light background, enlarged. First try: the two waves ran together at 16–20 px, and the highlight left a hard line at 48 and 64 px; fixed (the lower wave sits a little lower at small sizes; the highlight fades out) |
+| In the programs | The window, the engine, the plugin host, the setup and the packed setup all show it in Explorer (their associated icon). Debug builds of the window and engine still showed Windows' default only because `cargo test` hadn't relinked them since Dec 5 |
+| The setup's window | Title-bar icon, and the logo in place of the "T" on its header (a test install of the packed setup; nothing installed) |
+| Tidepool's window | Title-bar icon; both its small and large (taskbar) icons set (`WM_GETICON`). The engine's tray window was created, which needs the icon loaded from the engine's resources. A test instance on the silent scratch mix; stopped cleanly |
+| Unit tests | 298 pass (debug run), 7 ignored |
+| **The user's install** (they asked for it, with their settings, *Start with Windows*, and started) | Before: the defaults were Headphones and the Scarlett's microphone, no cables. The old settings from the earlier test install (a plain mix) were moved aside to `%APPDATA%\Tidepool (old test install settings)`, and `.devdata`'s mix, its backup copy, `ui.json` and its three daily backups copied to `%APPDATA%\Tidepool`. `tidepool-setup-0.1.1.exe --quiet --autostart`: exit code 0; the programs and licences, the uninstaller and `setup.json` (the four defaults recorded) in `%LOCALAPPDATA%\Programs\Tidepool`; a Start menu shortcut; the Settings → Apps entry (0.1.1, its icon from `tidepool.exe`); the *Start with Windows* entry (`tidepool-engine.exe --background`); no desktop shortcut |
+| Started as Windows will at sign-in | The engine and its guard from the install folder; the four cables (Desktop Audio, Microphone, Browser, Aqua Glass) attached within 70 ms; a daily backup made; no warnings or errors. The defaults stayed Headphones and the Scarlett's microphone (12 endpoints, 8 of them the cables' sides). The engine asked about Aqua Glass: it now runs from an installed copy, not the folder in Downloads the settings knew, so the window opened for it; the user allowed it (a second Aqua Glass entry with full access is in the settings) |
