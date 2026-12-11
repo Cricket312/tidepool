@@ -13,7 +13,7 @@ This guide is for using Tidepool. It explains how to install it, how it's organi
 
 ## Installing
 
-There's no published release yet. Until there is, build the setup yourself as described in [README.md](README.md#install); you get one file, `tidepool-setup-<version>.exe`.
+Download the setup, one file called `tidepool-setup-<version>.exe`, from the [Releases page](https://github.com/Cricket312/tidepool/releases). Its release notes give the file's SHA-256. You can also build it yourself, as described in [README.md](README.md#install).
 
 1. **Run the setup.** It installs Tidepool for your Windows account only, so it doesn't ask for administrator permission. A copy you downloaded may show "Windows protected your PC", because Tidepool isn't code-signed yet: check the file's SHA-256 against the published one, then choose **More info → Run anyway**.
 2. **Choose:**
@@ -240,7 +240,7 @@ Open **Settings → Apps → Installed apps → Tidepool → Uninstall** (or run
 
 ## Limitations
 
-Tidepool is early, unreleased software. In particular:
+Tidepool is early software (0.1.0 is a pre-release). In particular:
 
 - **Tested on one PC.** It has been developed and tested on one Windows 11 PC with onboard audio and one USB audio interface. Other hardware, other drivers and Windows 10 haven't been tried.
 - **Latency is higher than a hardware mixer's.** Measured one way on the development PC: your microphone to your headphones takes at least 25–30 ms, sound from a game through a cable adds about 16–21 ms, and your microphone to Discord through a cable adds about 55 ms. That's fine for voice chat and streaming, but you may notice it when monitoring an instrument or your own voice closely. These figures use the faster settings, which are the defaults (Audio page: *Low latency* on, *Output latency* Low). Details: [PERFORMANCE.md](PERFORMANCE.md).

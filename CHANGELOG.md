@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0: the first release (not yet published)
+## 0.1.0: the first release (2026-12-11, a pre-release)
 
 Tidepool is an audio mixer and router for Windows 11. It takes sound from your microphones, your apps and other devices, processes it (EQ, noise suppression, compression and more), and mixes it into as many outputs as you like: your headphones, your speakers, a stream, a voice chat. It does what Voicemeeter and Equalizer APO do, in one program, without a custom audio driver of its own.
 

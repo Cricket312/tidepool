@@ -92,7 +92,7 @@ Written 2026-12-11; the user approved starting with the silent tests, which pass
 4. **With the user, when convenient:** #11 across a nightly shutdown; #27 with a game; #6 if OBS is installed.
 5. **Skipped** (the user's choice, 2026-12-11): #9 (silent, after setting the Scarlett to 48 kHz), #14 (a plugin install), #15 (a controller or loopMIDI), an overnight soak (leaving the PC on).
 
-**Release (the user decides each):** whether and when to publish v0.1.0 as a GitHub pre-release with the setup and its SHA-256; code signing (a certificate or Azure Trusted Signing costs money and needs identity checks) or shipping unsigned with the SmartScreen note already in GUIDE.md and TROUBLESHOOTING.md.
+**Release (decided by the user, 2026-12-11):** v0.1.0 published the same day as a GitHub pre-release, before the tests with the user (they asked to publish it then), with `tidepool-setup-0.1.0.exe` and its SHA-256; unsigned (code signing costs money and needs identity checks), with the SmartScreen note in the release notes, GUIDE.md and TROUBLESHOOTING.md.
 
 ## Hybrid virtual devices in the engine (2026-11-26)
 
