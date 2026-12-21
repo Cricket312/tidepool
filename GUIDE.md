@@ -240,7 +240,7 @@ Open **Settings → Apps → Installed apps → Tidepool → Uninstall** (or run
 
 ## Limitations
 
-Tidepool is early software (0.1.0 is a pre-release). In particular:
+Tidepool is early software (0.1.1 is a pre-release). In particular:
 
 - **Tested on one PC.** It has been developed and tested on one Windows 11 PC with onboard audio and one USB audio interface. Other hardware, other drivers and Windows 10 haven't been tried.
 - **Latency is higher than a hardware mixer's.** Measured one way on the development PC: your microphone to your headphones takes at least 25–30 ms, sound from a game through a cable adds about 16–21 ms, and your microphone to Discord through a cable adds about 55 ms. That's fine for voice chat and streaming, but you may notice it when monitoring an instrument or your own voice closely. These figures use the faster settings, which are the defaults (Audio page: *Low latency* on, *Output latency* Low). Details: [PERFORMANCE.md](PERFORMANCE.md).

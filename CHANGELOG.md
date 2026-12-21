@@ -1,9 +1,33 @@
 # Changelog
 
-## 0.1.1 (not yet published)
+## 0.1.1 (2026-12-21, a pre-release)
+
+Tidepool is an audio mixer and router for Windows 11: sound from your microphones, apps and other devices, processed and mixed into as many outputs as you like. This is still early software, tested on one PC; the [known limitations](https://github.com/Cricket312/tidepool/blob/v0.1.1/GUIDE.md#limitations) haven't changed since 0.1.0.
+
+### What's new
 
 - **Tidepool has its own icon:** two waves on a seafoam tile, the same mark as on the window's header. It shows on the programs in Explorer, the Start menu and desktop shortcuts, the taskbar, the window's title bar, the tray, and Settings → Apps. The setup's header shows the logo too.
 - **Quiet installs** (`tidepool-setup-0.1.1.exe --quiet`) can now turn on *Start with Windows* (`--autostart`) and add a desktop shortcut (`--desktop-shortcut`).
+
+### Install or update
+
+1. Download **tidepool-setup-0.1.1.exe** (29.6 MB) from the release's assets.
+2. Check the download (recommended). In PowerShell, in the folder you saved it to:
+
+   ```
+   Get-FileHash .\tidepool-setup-0.1.1.exe
+   ```
+
+   It should print `89153779511DCF152DDCB885F8927EB3EE138850A9BAA06A0C6508CED1C51E94`.
+3. Run it. Tidepool isn't code-signed, so Windows may say "Windows protected your PC": choose **More info → Run anyway**. It installs for your Windows account only, without administrator permission. Over 0.1.0, it closes Tidepool, replaces the programs and keeps your settings.
+
+New to Tidepool? The [user guide](https://github.com/Cricket312/tidepool/blob/v0.1.1/GUIDE.md) covers setting it up, and the [0.1.0 notes](https://github.com/Cricket312/tidepool/releases/tag/v0.1.0) list everything it does.
+
+### Licences
+
+Tidepool's own code is under the MIT or Apache 2.0 licence, at your option. Its noise suppression is RNNoise (BSD 3-Clause). The licence texts are installed with Tidepool. The interface and the setup are made with [Slint](https://slint.dev), under its royalty-free licence:
+
+<a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" height="48"></a>
 
 ## 0.1.0: the first release (2026-12-11, a pre-release)
 

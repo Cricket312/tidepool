@@ -92,7 +92,7 @@ Written 2026-12-11; the user approved starting with the silent tests, which pass
 4. **With the user, when convenient:** #11 across a nightly shutdown; #27 with a game; #6 if OBS is installed.
 5. **Skipped** (the user's choice, 2026-12-11): #9 (silent, after setting the Scarlett to 48 kHz), #14 (a plugin install), #15 (a controller or loopMIDI), an overnight soak (leaving the PC on).
 
-**Release (decided by the user, 2026-12-11):** v0.1.0 published the same day as a GitHub pre-release, before the tests with the user (they asked to publish it then), with `tidepool-setup-0.1.0.exe` and its SHA-256; unsigned (code signing costs money and needs identity checks), with the SmartScreen note in the release notes, GUIDE.md and TROUBLESHOOTING.md.
+**Release (decided by the user, 2026-12-11):** v0.1.0 published the same day as a GitHub pre-release, before the tests with the user (they asked to publish it then), with `tidepool-setup-0.1.0.exe` and its SHA-256; unsigned (code signing costs money and needs identity checks), with the SmartScreen note in the release notes, GUIDE.md and TROUBLESHOOTING.md. v0.1.1 (the icon) followed on 2026-12-21 at the user's request, also an unsigned pre-release.
 
 ## Hybrid virtual devices in the engine (2026-11-26)
 
@@ -834,7 +834,7 @@ The user chose to skip the optional tests (#9 several real outputs, #14 a third-
 
 ## Phase 8, step 8, part 4: an icon, and the user's install (2026-12-11)
 
-Version 0.1.1 (not published yet): Tidepool's own icon, and two options for quiet installs. Built with `tools\package.ps1 -TargetDir target\diag`: `tidepool-setup-0.1.1.exe`, 29.6 MB, SHA-256 `89153779511dcf152ddcb885f8927eb3ee138850a9baa06a0c6508ced1c51e94`.
+Version 0.1.1 (published 2026-12-21 as a GitHub pre-release, this same file): Tidepool's own icon, and two options for quiet installs. Built with `tools\package.ps1 -TargetDir target\diag`: `tidepool-setup-0.1.1.exe`, 29.6 MB, SHA-256 `89153779511dcf152ddcb885f8927eb3ee138850a9baa06a0c6508ced1c51e94`.
 
 | Check | Result |
 |---|---|
